@@ -1,0 +1,15 @@
+[package]
+name = "loom-diff"
+description = "Structural diff between two ONNX graphs with a shared layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+loom-ir = { path = "../loom-ir" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+loom-onnx = { path = "../loom-onnx" }

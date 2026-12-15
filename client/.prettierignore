@@ -1,0 +1,2 @@
+# 第三方 vendored 代码保持原样，不参与格式化
+src/netron-render/

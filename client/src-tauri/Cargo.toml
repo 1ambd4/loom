@@ -1,0 +1,27 @@
+[package]
+name = "loom"
+description = "loom — ONNX 图可视化与结构 diff 桌面工具"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "loom_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+doctest = false
+
+[build-dependencies]
+tauri-build = { version = "2.6.3", features = [] }
+
+[dependencies]
+tauri = { version = "2.11.3", features = ["protocol-asset", "image-png", "macos-private-api"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+loom-onnx.workspace = true
+loom-ir.workspace = true
+loom-diff.workspace = true
+loom-view.workspace = true

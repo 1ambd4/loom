@@ -1,0 +1,320 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+ * loom design tokens
+ * 所有颜色均为空格分隔的 HSL 三个通道，供 tailwind.config.cjs 里的
+ * `hsl(var(--x))` 消费（例如 --background: 40 20% 98% → hsl(40 20% 98%)）。
+ * 只改数值即可换肤，不要在 :root/.dark 里写 rgb()/hex。
+ * ========================================================================== */
+
+@layer base {
+  :root {
+    color-scheme: light;
+
+    /* 基础底色：中性偏暖的浅灰白 */
+    --background: 40 20% 98%;
+    --foreground: 30 8% 12%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 30 8% 12%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 30 8% 12%;
+
+    /* 主色：低饱和暖棕，用于主按钮与选中态 */
+    --primary: 24 72% 48%;
+    --primary-foreground: 0 0% 100%;
+    --primary-hover: 24 72% 42%;
+    --primary-subtle: 24 72% 95%;
+
+    --secondary: 36 16% 92%;
+    --secondary-foreground: 30 8% 18%;
+
+    --muted: 36 16% 94%;
+    --muted-foreground: 30 6% 44%;
+
+    --accent: 36 16% 90%;
+    --accent-foreground: 30 8% 16%;
+
+    --destructive: 0 68% 50%;
+    --destructive-foreground: 0 0% 100%;
+    --destructive-hover: 0 68% 44%;
+
+    /* 语义色（成功/信息/警告/危险） */
+    --danger: 0 68% 50%;
+    --danger-foreground: 0 0% 100%;
+    --danger-hover: 0 68% 44%;
+    --danger-subtle: 0 80% 96%;
+
+    --info: 210 80% 46%;
+    --info-foreground: 0 0% 100%;
+    --info-subtle: 210 80% 96%;
+
+    --success: 148 52% 38%;
+    --success-foreground: 0 0% 100%;
+    --success-subtle: 148 52% 95%;
+
+    --warning: 38 88% 46%;
+    --warning-foreground: 30 8% 12%;
+    --warning-subtle: 38 88% 94%;
+
+    /* 品牌点缀色 */
+    --brand: 262 60% 52%;
+    --brand-foreground: 0 0% 100%;
+    --brand-subtle: 262 60% 96%;
+    --brand-2: 200 70% 46%;
+    --brand-2-foreground: 0 0% 100%;
+    --brand-2-subtle: 200 70% 96%;
+
+    /* 表面层级：surface < surface-muted < surface-elevated */
+    --surface: 40 20% 96%;
+    --surface-muted: 40 18% 93%;
+    --surface-elevated: 0 0% 100%;
+    --surface-sidebar: 40 18% 95%;
+    --surface-sidebar-hover: 40 16% 91%;
+    --surface-sidebar-active: 40 16% 88%;
+    --surface-control: 0 0% 100%;
+    --surface-capsule: 40 18% 94%;
+    --surface-hover: 40 16% 93%;
+    --surface-active: 40 16% 89%;
+
+    /* 按钮/控件表面（button.tsx 的 secondary / outline 用） */
+    --surface-button: 0 0% 100%;
+    --surface-button-hover: 40 18% 96%;
+    --surface-button-active: 40 16% 92%;
+    --surface-elevated-hover: 40 18% 97%;
+    --surface-elevated-active: 40 16% 93%;
+
+    /* inset 轨道（tab 选中背景等等） */
+    --surface-inset-track: 40 16% 91%;
+    --surface-inset-hover: 40 16% 87%;
+    --surface-inset-active: 0 0% 100%;
+
+    /* 描边与焦点 */
+    --border: 36 14% 86%;
+    --input: 36 14% 82%;
+    --ring: 24 72% 48%;
+    --overlay: 30 8% 12%;
+
+    /* 滚动条 / 开关 */
+    --scrollbar-thumb: 36 10% 76%;
+    --scrollbar-thumb-hover: 36 10% 66%;
+    --switch-track: 36 14% 84%;
+    --switch-thumb: 0 0% 100%;
+    --switch-thumb-active: 24 72% 48%;
+
+    /* 图表色 */
+    --chart-1: 24 72% 48%;
+    --chart-2: 200 70% 46%;
+    --chart-3: 148 52% 38%;
+    --chart-4: 262 60% 52%;
+    --chart-5: 38 88% 46%;
+
+    /* 圆角与字体 */
+    --radius: 0.625rem;
+    --font-sans:
+      "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui,
+      -apple-system, "Segoe UI", sans-serif;
+    --font-mono:
+      "JetBrains Mono", "SFMono-Regular", "Menlo", "Consolas", monospace;
+
+    /* 阴影（浅色） */
+    --shadow-control:
+      0 1px 2px 0 rgb(30 20 10 / 0.06), 0 0 0 1px rgb(30 20 10 / 0.04);
+    --shadow-inset-control: inset 0 1px 2px rgb(30 20 10 / 0.06);
+    --shadow-card:
+      0 1px 3px 0 rgb(30 20 10 / 0.06), 0 1px 2px -1px rgb(30 20 10 / 0.06);
+    --shadow-card-hover:
+      0 4px 12px -2px rgb(30 20 10 / 0.12), 0 2px 4px -2px rgb(30 20 10 / 0.08);
+    --shadow-popover:
+      0 8px 24px -6px rgb(30 20 10 / 0.16), 0 2px 6px -2px rgb(30 20 10 / 0.1);
+  }
+
+  .dark {
+    color-scheme: dark;
+
+    --background: 30 8% 9%;
+    --foreground: 36 16% 92%;
+
+    --card: 30 7% 12%;
+    --card-foreground: 36 16% 92%;
+
+    --popover: 30 7% 13%;
+    --popover-foreground: 36 16% 92%;
+
+    --primary: 24 72% 56%;
+    --primary-foreground: 30 8% 10%;
+    --primary-hover: 24 72% 62%;
+    --primary-subtle: 24 40% 22%;
+
+    --secondary: 30 6% 18%;
+    --secondary-foreground: 36 14% 88%;
+
+    --muted: 30 6% 16%;
+    --muted-foreground: 36 8% 62%;
+
+    --accent: 30 6% 20%;
+    --accent-foreground: 36 14% 90%;
+
+    --destructive: 0 66% 54%;
+    --destructive-foreground: 0 0% 100%;
+    --destructive-hover: 0 66% 60%;
+
+    --danger: 0 66% 54%;
+    --danger-foreground: 0 0% 100%;
+    --danger-hover: 0 66% 60%;
+    --danger-subtle: 0 40% 20%;
+
+    --info: 210 74% 56%;
+    --info-foreground: 0 0% 100%;
+    --info-subtle: 210 40% 20%;
+
+    --success: 148 46% 48%;
+    --success-foreground: 30 8% 10%;
+    --success-subtle: 148 30% 18%;
+
+    --warning: 38 84% 58%;
+    --warning-foreground: 30 8% 10%;
+    --warning-subtle: 38 40% 20%;
+
+    --brand: 262 62% 62%;
+    --brand-foreground: 30 8% 10%;
+    --brand-subtle: 262 40% 22%;
+    --brand-2: 200 68% 56%;
+    --brand-2-foreground: 30 8% 10%;
+    --brand-2-subtle: 200 36% 20%;
+
+    --surface: 30 7% 11%;
+    --surface-muted: 30 6% 15%;
+    --surface-elevated: 30 7% 14%;
+    --surface-sidebar: 30 6% 13%;
+    --surface-sidebar-hover: 30 6% 17%;
+    --surface-sidebar-active: 30 6% 21%;
+    --surface-control: 30 7% 13%;
+    --surface-capsule: 30 6% 17%;
+    --surface-hover: 30 6% 17%;
+    --surface-active: 30 6% 22%;
+
+    --surface-button: 30 6% 17%;
+    --surface-button-hover: 30 6% 21%;
+    --surface-button-active: 30 6% 25%;
+    --surface-elevated-hover: 30 6% 18%;
+    --surface-elevated-active: 30 6% 22%;
+
+    --surface-inset-track: 30 6% 11%;
+    --surface-inset-hover: 30 6% 15%;
+    --surface-inset-active: 30 6% 20%;
+
+    --border: 30 6% 22%;
+    --input: 30 6% 26%;
+    --ring: 24 72% 56%;
+    --overlay: 30 10% 4%;
+
+    --scrollbar-thumb: 30 6% 34%;
+    --scrollbar-thumb-hover: 30 6% 44%;
+    --switch-track: 30 6% 28%;
+    --switch-thumb: 36 14% 88%;
+    --switch-thumb-active: 24 72% 56%;
+
+    --chart-1: 24 72% 56%;
+    --chart-2: 200 68% 56%;
+    --chart-3: 148 46% 48%;
+    --chart-4: 262 62% 62%;
+    --chart-5: 38 84% 58%;
+
+    --shadow-control: 0 1px 2px 0 rgb(0 0 0 / 0.5), 0 0 0 1px rgb(0 0 0 / 0.35);
+    --shadow-inset-control: inset 0 1px 2px rgb(0 0 0 / 0.5);
+    --shadow-card:
+      0 1px 3px 0 rgb(0 0 0 / 0.45), 0 1px 2px -1px rgb(0 0 0 / 0.4);
+    --shadow-card-hover:
+      0 4px 12px -2px rgb(0 0 0 / 0.55), 0 2px 4px -2px rgb(0 0 0 / 0.4);
+    --shadow-popover:
+      0 8px 24px -6px rgb(0 0 0 / 0.65), 0 2px 6px -2px rgb(0 0 0 / 0.45);
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    margin: 0;
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+
+  #root {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  /* 自定义滚动条，和暖灰主题统一 */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--scrollbar-thumb)) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: hsl(var(--scrollbar-thumb));
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--scrollbar-thumb-hover));
+  }
+}
+
+@layer components {
+  /* 欢迎页延续计算图的点阵语汇，同时用中心光晕把注意力收拢到主操作。 */
+  .empty-state-surface {
+    background-color: hsl(var(--surface));
+    background-image:
+      radial-gradient(
+        circle at 50% 46%,
+        hsl(var(--primary) / 0.09) 0,
+        hsl(var(--primary) / 0.035) 13rem,
+        transparent 29rem
+      ),
+      radial-gradient(hsl(var(--border) / 0.48) 0.7px, transparent 0.8px);
+    background-size:
+      auto,
+      24px 24px;
+  }
+
+  .dark .empty-state-surface {
+    background-image:
+      radial-gradient(
+        circle at 50% 46%,
+        hsl(var(--primary) / 0.12) 0,
+        hsl(var(--primary) / 0.035) 14rem,
+        transparent 30rem
+      ),
+      radial-gradient(hsl(var(--border) / 0.5) 0.7px, transparent 0.8px);
+  }
+}

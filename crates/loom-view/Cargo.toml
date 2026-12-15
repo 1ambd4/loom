@@ -1,0 +1,16 @@
+[package]
+name = "loom-view"
+description = "ONNX 图的渲染视图（DTO 层）：把 loom-ir 的 Graph / loom-diff 的 Diff 转成前端可直接消费的 JSON"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+loom-onnx.workspace = true
+loom-ir.workspace = true
+loom-diff.workspace = true
+prost-reflect.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

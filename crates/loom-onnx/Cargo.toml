@@ -1,0 +1,20 @@
+[package]
+name = "loom-onnx"
+description = "ONNX protocol access: embedded descriptors, dynamic decoding, model loading"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+prost.workspace = true
+prost-reflect.workspace = true
+prost-types.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+
+
+[build-dependencies]
+protox.workspace = true
+prost.workspace = true

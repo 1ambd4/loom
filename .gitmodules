@@ -1,0 +1,3 @@
+[submodule "3rd/netron"]
+	path = 3rd/netron
+	url = https://github.com/lutzroeder/netron.git

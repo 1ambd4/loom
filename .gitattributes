@@ -1,0 +1,12 @@
+# Use LF for text on every platform.
+* text=auto eol=lf
+
+# Windows batch scripts use CRLF on checkout.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Keep model fixtures and image assets byte-for-byte.
+*.onnx binary
+*.png binary
+*.ico binary
+*.icns binary

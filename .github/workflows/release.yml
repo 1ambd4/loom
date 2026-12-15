@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin
+          - platform: ubuntu-22.04
+            target: ""
+            args: ""
+          - platform: windows-latest
+            target: ""
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+          run_install: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        working-directory: client
+        run: pnpm install --frozen-lockfile
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: client
+          args: ${{ matrix.args }}
+          tagName: ${{ github.ref_name }}
+          releaseName: Loom ${{ github.ref_name }}
+          releaseBody: "Desktop builds for Windows, Linux, and macOS."
+          generateReleaseNotes: true
+          releaseDraft: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Create source archive with submodules
+        run: |
+          archive_root="$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}"
+          mkdir -p "$archive_root"
+          git archive --format=tar HEAD | tar -xf - -C "$archive_root"
+          git submodule foreach --recursive 'mkdir -p "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}/$path" && git archive --format=tar HEAD | tar -xf - -C "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}/$path"'
+          tar -czf "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}-source.tar.gz" -C "$RUNNER_TEMP" "Loom-${GITHUB_REF_NAME}"
+
+      - name: Upload source archive
+        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}-source.tar.gz"
+
+      - name: Publish release
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

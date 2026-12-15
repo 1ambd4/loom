@@ -1,0 +1,339 @@
+/*
+ * Diff / interaction styles layered on top of the vendored `netron/grapher.css`.
+ *
+ * Import order matters: `grapher.css` first (base Netron appearance), then this
+ * file. The highlight rules are kept deliberately more specific than grapher's
+ * own, so a later stylesheet (or `update()` re-writing attributes) cannot win by
+ * accident. Where grapher sets a bare `.edge-path` rule, these carry `.diff-*`
+ * and `!important` for the reasons documented in
+ * `doc/research/01-netron-render.md`.
+ *
+ * Class contract, set by `core.ts`:
+ *   nodes → `class="node diff-changed"` etc. (set before `build()`)
+ *   edges → `class="edge-path diff-changed"` (classList.add after `build()`)
+ */
+
+/* ------------------------------------------------------------------------- */
+/* Host container                                                            */
+/* ------------------------------------------------------------------------- */
+
+.netron-graph-shell {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.netron-graph-shell > .netron-graph {
+  position: absolute;
+  inset: 0;
+}
+
+/*
+ * The host is the SCROLL CONTAINER, mirroring Netron's `#target`:
+ *
+ *   .target  { overflow: auto; }     ← native scrolling pans the graph
+ *   .canvas  { flex-shrink: 0; }     ← sized box that carries the zoom
+ *
+ * Zoom is applied by resizing `.netron-canvas` in CSS pixels (see `core.ts`),
+ * never by rewriting a transform on the graph root. Scrolling a nested box is a
+ * compositor-side operation, so dragging a 1700-node graph no longer forces the
+ * browser to re-resolve the geometry of every node each frame — that rewrite was
+ * the reason panning sat at ~18 FPS.
+ */
+.netron-graph {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  /* Scroll chaining would otherwise drag the page/pane behind the graph when the
+     user keeps scrolling at the end of the model. */
+  overscroll-behavior: contain;
+  background-color: hsl(var(--surface));
+  background-image: radial-gradient(hsl(var(--border) / 0.55) 0.8px, transparent 1px);
+  background-size: 24px 24px;
+  /* The graph is a canvas-like surface: dragging pans it, so a text selection
+     trail would be visual noise (and would fight the drag on WebKit). The
+     cursor itself is set imperatively by `interaction.ts` (grab / grabbing). */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/*
+ * The zoomed box. `margin: auto` centres it when it is smaller than the host —
+ * Netron does the same on `.canvas` — so a fitted graph does not hug the
+ * top-left corner. Width/height are written by `applyScale()`.
+ */
+.netron-canvas {
+  position: relative;
+  margin: auto;
+  flex-shrink: 0;
+}
+
+/* The grapher owns everything inside; `display:block` prevents the intrinsic
+   150px SVG height from winning inside a flex/grid parent. The SVG is stretched
+   to exactly the canvas box: its `viewBox` carries the graph's natural units, so
+   the browser maps them onto the scaled CSS box for us. */
+.netron-graph svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Netron's own `index.html` sets `outline: none` + touch-action on the target;
+   the SVG is not focusable, but a click leaves a focus ring on the wrapper in
+   some browsers. */
+.netron-graph:focus {
+  outline: none;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Minimap                                                                    */
+/* ------------------------------------------------------------------------- */
+
+.graph-minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+  width: min(184px, calc(100% - 24px));
+  overflow: hidden;
+  border: 1px solid hsl(var(--border) / 0.92);
+  border-radius: 12px;
+  background: hsl(var(--card) / 0.9);
+  box-shadow:
+    0 12px 32px hsl(24 18% 12% / 0.14),
+    0 2px 8px hsl(24 18% 12% / 0.08),
+    inset 0 1px 0 hsl(var(--foreground) / 0.04);
+  backdrop-filter: blur(14px) saturate(1.15);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+}
+
+.graph-minimap-header {
+  display: flex;
+  height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 9px;
+  border-bottom: 1px solid hsl(var(--border) / 0.7);
+  color: hsl(var(--muted-foreground));
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+.graph-minimap-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.graph-minimap-title svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.8;
+  color: hsl(var(--primary));
+}
+
+.graph-minimap-scale {
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--foreground) / 0.72);
+}
+
+.graph-minimap-surface {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 184 / 112;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background-color: hsl(var(--surface) / 0.84);
+  background-image:
+    linear-gradient(hsl(var(--border) / 0.28) 1px, transparent 1px),
+    linear-gradient(90deg, hsl(var(--border) / 0.28) 1px, transparent 1px),
+    radial-gradient(
+      circle at 50% 15%,
+      hsl(var(--primary) / 0.08),
+      transparent 68%
+    );
+  background-size: 16px 16px, 16px 16px, 100% 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.graph-minimap-surface:hover {
+  background-color: hsl(var(--surface) / 0.94);
+}
+
+.graph-minimap-surface:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: -3px;
+}
+
+.graph-minimap-surface svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.graph-minimap-edges {
+  fill: none;
+  stroke: hsl(var(--muted-foreground) / 0.22);
+  stroke-width: 0.55;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-minimap-nodes {
+  fill: hsl(var(--foreground) / 0.35);
+}
+
+.graph-minimap-nodes-changed {
+  fill: hsl(var(--warning) / 0.92);
+}
+
+.graph-minimap-nodes-added {
+  fill: hsl(var(--success) / 0.92);
+}
+
+.graph-minimap-nodes-removed {
+  fill: hsl(var(--danger) / 0.88);
+}
+
+.graph-minimap-selected {
+  fill: hsl(var(--primary));
+  stroke: hsl(var(--primary-foreground));
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-minimap-viewport {
+  fill: hsl(var(--primary) / 0.1);
+  stroke: hsl(var(--primary) / 0.95);
+  stroke-width: 1.35;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 1px 2px hsl(var(--primary) / 0.2));
+}
+
+.netron-graph .perf-halo {
+  fill: none;
+  stroke: hsl(var(--primary));
+  pointer-events: none;
+}
+
+.netron-graph .perf-mark rect {
+  fill: hsl(var(--card));
+  stroke: hsl(var(--primary));
+}
+
+.netron-graph .perf-mark text {
+  fill: hsl(var(--foreground));
+  font: 9px var(--font-mono);
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.netron-graph.perf-hide-labels .perf-mark {
+  visibility: hidden;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Node diff highlighting                                                    */
+/* ------------------------------------------------------------------------- */
+
+/* Keep operator colours intact. The outer ring and glyph carry diff status. */
+.diff-added,
+.netron-graph .node-argument.weight-added { --diff-color: #098559; }
+.diff-removed,
+.netron-graph .node-argument.weight-removed { --diff-color: #d33c50; }
+.diff-changed,
+.netron-graph .node-argument.weight-changed { --diff-color: #c87506; }
+
+.netron-graph .node > .diff-halo {
+  fill: none;
+  stroke: var(--diff-color);
+  stroke-width: 12px;
+  stroke-opacity: 0.19;
+  pointer-events: none;
+}
+.netron-graph .node:is(.diff-added, .diff-removed, .diff-changed) > .node-border {
+  stroke: var(--diff-color);
+  stroke-width: 2.5px;
+}
+.netron-graph .node.diff-focused:not(.diff-added, .diff-removed, .diff-changed) > .node-border {
+  stroke: hsl(var(--primary));
+  stroke-width: 3px;
+}
+.netron-graph .node.diff-focused > .diff-halo {
+  stroke-width: 16px;
+  stroke-opacity: 0.42;
+}
+.netron-graph .diff-badge circle {
+  fill: var(--diff-color);
+  stroke: hsl(var(--surface));
+  stroke-width: 1.5px;
+}
+.netron-graph .diff-badge path {
+  fill: none;
+  stroke: white;
+  stroke-width: 1.8px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Graph-local marker IDs carry a prefix in both single and comparison views. */
+.netron-graph marker[id$="-arrowhead"] {
+  fill: hsl(var(--foreground) / 0.76);
+}
+.netron-graph marker:is([id$="-arrowhead-select"], [id$="-arrowhead-hover"]) {
+  fill: hsl(var(--danger));
+}
+.netron-graph .edge-path:not(.select, .diff-changed, .diff-added, .diff-removed) {
+  stroke: hsl(var(--foreground) / 0.76);
+}
+.netron-graph .edge-path:is(.diff-changed, .diff-added, .diff-removed) {
+  stroke: var(--diff-color) !important;
+  stroke-width: 1.75px;
+}
+.netron-graph .edge-path.diff-removed {
+  stroke-dasharray: 4 3;
+}
+
+/* A weight stays inside its consumer. For the complete diff, the rounded chip
+   receives the same status colour as its former w: card. No layout metadata
+   changes (measure() only sees the original text). */
+.netron-graph .node-argument:is(.weight-added, .weight-removed, .weight-changed) > rect {
+  fill: color-mix(in srgb, var(--diff-color) 10%, white);
+  stroke: var(--diff-color);
+  stroke-width: 1.25px;
+}
+.netron-graph .node-argument.weight-removed > text {
+  text-decoration: line-through;
+  text-decoration-color: var(--diff-color);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Interaction states                                                        */
+/* ------------------------------------------------------------------------- */
+
+/* `Node.select()` / `Edge.select()` add the `select` class; grapher.css already
+   styles those, this only makes the pointer affordance explicit. */
+.netron-graph .node {
+  cursor: pointer;
+}
+
+/* Node ids are used by `NetronGraph`'s click delegation (`closest('g.node')`),
+   and text selection during drag would fight the click handler. */
+.netron-graph text {
+  user-select: none;
+}
+
+/* Highlight ring applied by `GraphHandle.setHighlight()`. */
+.netron-graph .node.highlight > .node-border {
+  stroke: rgba(0, 90, 220, 0.9);
+  stroke-width: 2px;
+}

@@ -1,0 +1,14 @@
+[package]
+name = "loom-ir"
+description = "Normalized graph IR over ONNX models: nodes, values, attributes, subgraphs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+loom-onnx = { path = "../loom-onnx" }
+prost-reflect.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

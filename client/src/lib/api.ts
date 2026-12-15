@@ -1,0 +1,102 @@
+/**
+ * Tauri 命令的 typed wrapper。
+ *
+ * UI 层只通过这里跟后端说话，不直接 `invoke`：
+ *
+ * - 命令名和参数名只在这一处出现，改名时只改一个地方；
+ * - 返回值有确切类型（`invoke` 本身是 `Promise<unknown>` 级别的宽容）；
+ * - 错误统一成 {@link LoomApiError}，UI 用 `instanceof` 一处判定即可。
+ *
+ * 命令定义见 `client/src-tauri/src/commands/model.rs` 与 `build_info.rs`。
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+import type { BuildInfo, DiffView, GraphView } from "@/types/loom";
+
+/**
+ * Rust 侧 `CommandError` 目前会给出的 kind。
+ *
+ * 只是给 UI 的 switch 做参考，**不要**用它去收窄 `LoomApiError.kind`：Rust 那边
+ * `kind` 是 `String`，后端新增种类时前端不该因此类型报错，未知 kind 按
+ * `default` 分支兜底即可。
+ */
+export type LoomApiErrorKind = "io" | "parse" | "malformed" | "internal";
+
+/**
+ * 命令层错误。
+ *
+ * Rust 的 `CommandError` 是 `{ kind, message }` 结构体（`#[serde(rename_all =
+ * "camelCase")]`，但两个字段名本来就是小写单词），invoke reject 时拿到的就是
+ * 它；这里把它包成 `Error` 子类，同时保留 `kind` 供 UI 做分支处理（例如 `io`
+ * 可以提示重试、`parse` 提示文件不是合法 ONNX）。
+ *
+ * 之所以要包一层而不是直接把裸对象往 UI 传：只有 `instanceof LoomApiError`
+ * 才能可靠地区分"后端错误"和"前端自身抛的异常"。
+ */
+export class LoomApiError extends Error {
+  /** 机器可读的错误种类，取值见 {@link LoomApiErrorKind}。 */
+  kind: string;
+
+  constructor(kind: string, message: string) {
+    super(message);
+    // 继承内置 Error 时必须手动修 name，否则日志里显示成 "Error"。
+    this.name = "LoomApiError";
+    this.kind = kind;
+  }
+}
+
+/**
+ * 把 invoke reject 出来的任意值收敛成 {@link LoomApiError}。
+ *
+ * 正常情况下后端给的是 `CommandError`；但 invoke 本身也可能因为命令不存在、
+ * IPC 断开等原因抛出字符串或前端异常，这些没有 `kind` 可判别，统一归到
+ * `internal`，避免 UI 层为"错误对象形状不对"再写一层分支。
+ */
+function toLoomApiError(raw: unknown): LoomApiError {
+  if (raw instanceof LoomApiError) {
+    return raw;
+  }
+  if (typeof raw === "object" && raw !== null) {
+    const { kind, message } = raw as { kind?: unknown; message?: unknown };
+    return new LoomApiError(
+      typeof kind === "string" ? kind : "internal",
+      typeof message === "string" && message !== "" ? message : String(raw),
+    );
+  }
+  return new LoomApiError("internal", String(raw));
+}
+
+async function command<T>(
+  name: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  try {
+    return await invoke<T>(name, args);
+  } catch (raw) {
+    throw toLoomApiError(raw);
+  }
+}
+
+export function openModel(path: string): Promise<GraphView> {
+  return command("open_model", { path });
+}
+
+export function diffModels(left: string, right: string): Promise<DiffView> {
+  return command("diff_models", { left, right });
+}
+
+export function readProfile(path: string): Promise<string> {
+  return command("read_profile", { path });
+}
+
+export function getBuildInfo(): Promise<BuildInfo> {
+  return command("get_build_info");
+}
+
+export function tensorPreview(
+  path: string,
+  name: string,
+  location: [number, number, number] | null,
+): Promise<string[] | null> {
+  return command("tensor_preview", { path, name, location });
+}
