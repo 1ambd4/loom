@@ -19,7 +19,7 @@ jobs:
           - platform: macos-latest
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
-          - platform: macos-latest
+          - platform: macos-26-intel
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
           - platform: ubuntu-22.04
@@ -90,7 +90,7 @@ jobs:
           tar -czf "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}-source.tar.gz" -C "$RUNNER_TEMP" "Loom-${GITHUB_REF_NAME}"
 
       - name: Upload source archive
-        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}-source.tar.gz"
+        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}-source.tar.gz" --clobber
 
       - name: Publish release
         run: gh release edit "$GITHUB_REF_NAME" --draft=false
