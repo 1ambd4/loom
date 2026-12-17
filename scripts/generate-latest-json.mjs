@@ -60,9 +60,8 @@ function addPlatform(platforms, assets, sigDir, repo, tag, key, assetName) {
   };
 }
 
-// 资产文件名与 tauri-action / tauri-bundler 的命名保持一致：
-// - macOS `.app.tar.gz` 由 tauri-action 按 `Loom_<version>_<aarch64|x64>.app.tar.gz` 重命名；
-// - Windows / Linux 资产沿用 Tauri CLI 的原始文件名。
+// 资产文件名与 workflow 中 tauri-action 的 `releaseAssetNamePattern` 保持一致：
+// `[name]_v[version]_[platform]_[arch][setup][ext]`。
 function buildLatestJson({
   version,
   tag,
@@ -79,13 +78,13 @@ function buildLatestJson({
     throw new Error(`Invalid repo, expected owner/name, got: ${repo}`);
   }
 
-  const macArm = `Loom_${version}_aarch64.app.tar.gz`;
-  const macIntel = `Loom_${version}_x64.app.tar.gz`;
-  const winNsis = `Loom_${version}_x64-setup.exe`;
-  const winMsi = `Loom_${version}_x64_en-US.msi`;
-  const appImage = `Loom_${version}_amd64.AppImage`;
-  const deb = `Loom_${version}_amd64.deb`;
-  const rpm = `Loom-${version}-1.x86_64.rpm`;
+  const macArm = `Loom_v${version}_macOS_aarch64.app.tar.gz`;
+  const macIntel = `Loom_v${version}_macOS_x64.app.tar.gz`;
+  const winNsis = `Loom_v${version}_Windows_x64-setup.exe`;
+  const winMsi = `Loom_v${version}_Windows_x64.msi`;
+  const appImage = `Loom_v${version}_Linux_amd64.AppImage`;
+  const deb = `Loom_v${version}_Linux_amd64.deb`;
+  const rpm = `Loom_v${version}_Linux_x86_64.rpm`;
 
   const platforms = {};
   addPlatform(platforms, assets, sigDir, repo, tag, "darwin-aarch64", macArm);

@@ -77,15 +77,19 @@ jobs:
       matrix:
         include:
           - platform: macos-latest
+            asset_platform: macOS
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin
           - platform: macos-26-intel
+            asset_platform: macOS
             target: x86_64-apple-darwin
             args: --target x86_64-apple-darwin
           - platform: ubuntu-22.04
+            asset_platform: Linux
             target: ""
             args: ""
           - platform: windows-latest
+            asset_platform: Windows
             target: ""
             args: ""
     runs-on: ${{ matrix.platform }}
@@ -130,6 +134,7 @@ jobs:
           args: ${{ matrix.args }}
           releaseId: ${{ needs.prepare.outputs.release_id }}
           uploadUpdaterJson: false
+          releaseAssetNamePattern: "[name]_v[version]_${{ matrix.asset_platform }}_[arch][setup][ext]"
 
   finalize:
     needs: [prepare, build]
