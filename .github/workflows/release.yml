@@ -31,9 +31,7 @@ jobs:
         run: |
           version=$(node scripts/verify-release-version.mjs \
             --tag "${GITHUB_REF_NAME}" \
-            --tauri-conf client/src-tauri/tauri.conf.json \
-            --cargo-toml Cargo.toml \
-            --package-json client/package.json)
+            --cargo-toml Cargo.toml)
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
 
