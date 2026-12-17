@@ -40,7 +40,7 @@ import {
   storeShowMinimap,
 } from "@/lib/preferences";
 import { useModelLoader, type ModelLoad } from "@/lib/useModelLoader";
-import type { GraphView } from "@/types/loom";
+import type { BuildInfo, GraphView } from "@/types/loom";
 
 export function App(): JSX.Element {
   const { load, open, modelDrop, dismissModelDropError } = useModelLoader();
@@ -73,15 +73,15 @@ export function App(): JSX.Element {
   const [zoom, setZoom] = useState(1);
   const graphRef = useRef<NetronGraphHandle>(null);
   const searchRef = useRef<() => void>(null);
-  // 解析用的 ONNX schema 版本是编译期常量，启动时取一次即可。取不到不算错误：
-  // 缺这个数字最多是「版本一行显示未知」，不该挡住打开模型。
-  const [onnxVersion, setOnnxVersion] = useState<string | null>(null);
+  // 版本信息与解析用的 ONNX schema 版本都是编译期常量，启动时取一次即可。
+  // 取不到不算错误：缺这些数字最多是「版本一行显示未知」，不该挡住打开模型。
+  const [buildInfo, setBuildInfo] = useState<BuildInfo | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     getBuildInfo()
       .then((info) => {
-        if (!cancelled) setOnnxVersion(info.onnxVersion);
+        if (!cancelled) setBuildInfo(info);
       })
       .catch(() => {
         // 忽略：见上面注释。
@@ -90,6 +90,7 @@ export function App(): JSX.Element {
       cancelled = true;
     };
   }, []);
+  const onnxVersion = buildInfo?.onnxVersion ?? null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -172,6 +173,7 @@ export function App(): JSX.Element {
             </kbd>
           </ToolbarButton>
           <SettingsMenu
+            buildInfo={buildInfo}
             showMinimap={showMinimap}
             onShowMinimapChange={(show) => {
               storeShowMinimap(show);

@@ -433,6 +433,8 @@ export interface BuildInfo {
   packageVersion: string;
   /** 展示用版本。 */
   displayVersion: string;
+  /** 构建时的 git commit 短哈希。 */
+  commitHash: string;
   /** 发布渠道。 */
   channel: string;
   /** 内嵌 ONNX descriptor 对应的 ONNX 规范版本。 */

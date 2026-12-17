@@ -8,6 +8,8 @@ pub struct BuildInfo {
     pub package_version: String,
     /// 展示用版本。
     pub display_version: String,
+    /// 构建时的 git commit 短哈希。
+    pub commit_hash: String,
     /// 发布渠道。
     pub channel: String,
     /// 内嵌 ONNX descriptor 对应的 ONNX 规范版本。
@@ -24,6 +26,7 @@ pub fn get_build_info() -> BuildInfo {
     BuildInfo {
         package_version: crate::build_info::package_version().to_owned(),
         display_version: crate::build_info::display_version().to_owned(),
+        commit_hash: crate::build_info::commit_hash().to_owned(),
         channel: crate::build_info::channel().to_owned(),
         onnx_version: loom_onnx::DESCRIPTOR_ONNX_VERSION.to_owned(),
     }
@@ -38,6 +41,8 @@ mod tests {
         let info = get_build_info();
         assert_eq!(info.package_version, crate::build_info::package_version());
         assert_eq!(info.display_version, crate::build_info::display_version());
+        assert_eq!(info.commit_hash, crate::build_info::commit_hash());
+        assert!(!info.commit_hash.is_empty());
         assert_eq!(info.channel, "dev");
         assert_eq!(info.onnx_version, loom_onnx::DESCRIPTOR_ONNX_VERSION);
         assert!(!info.onnx_version.is_empty());
