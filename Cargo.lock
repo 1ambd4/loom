@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "loom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "loom-diff",
  "loom-ir",
@@ -2012,7 +2012,7 @@ dependencies = [
 
 [[package]]
 name = "loom-diff"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "loom-ir",
  "loom-onnx",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "loom-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "loom-onnx",
  "prost-reflect",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "loom-onnx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "prost",
  "prost-reflect",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "loom-view"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "loom-diff",
  "loom-ir",
