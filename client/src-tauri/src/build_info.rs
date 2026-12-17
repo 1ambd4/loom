@@ -15,20 +15,14 @@ pub fn package_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// 展示用版本：release 构建带 git describe 后缀，dev 构建为 `<version>-dev`。
+/// 展示用版本：release 构建为发布版本号，dev 构建为 `<version>-dev`。
 #[must_use]
 pub fn display_version() -> &'static str {
-    match option_env!("LOOM_BUILD_VERSION") {
-        Some(value) if !value.is_empty() => value,
-        _ => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
-    }
+    env!("LOOM_BUILD_VERSION")
 }
 
 /// 发布渠道：`dev` / `release`。
 #[must_use]
 pub fn channel() -> &'static str {
-    match option_env!("LOOM_BUILD_CHANNEL") {
-        Some(value) if !value.is_empty() => value,
-        _ => "dev",
-    }
+    env!("LOOM_BUILD_CHANNEL")
 }

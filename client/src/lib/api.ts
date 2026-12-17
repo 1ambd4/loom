@@ -11,7 +11,12 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import type { BuildInfo, DiffView, GraphView } from "@/types/loom";
+import type {
+  AppUpdateCheckResult,
+  BuildInfo,
+  DiffView,
+  GraphView,
+} from "@/types/loom";
 
 /**
  * Rust 侧 `CommandError` 目前会给出的 kind。
@@ -91,6 +96,18 @@ export function readProfile(path: string): Promise<string> {
 
 export function getBuildInfo(): Promise<BuildInfo> {
   return command("get_build_info");
+}
+
+export function getAppUpdateState(): Promise<AppUpdateCheckResult | null> {
+  return command("get_app_update_state");
+}
+
+export function checkAppUpdate(force = false): Promise<AppUpdateCheckResult> {
+  return command("check_app_update", { force });
+}
+
+export function installAppUpdate(): Promise<boolean> {
+  return command("install_app_update");
 }
 
 export function tensorPreview(

@@ -9,7 +9,69 @@ permissions:
   contents: read
 
 jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+
+      - name: Validate release tag
+        id: version
+        run: |
+          version=$(node scripts/verify-release-version.mjs \
+            --tag "${GITHUB_REF_NAME}" \
+            --tauri-conf client/src-tauri/tauri.conf.json \
+            --cargo-toml Cargo.toml \
+            --package-json client/package.json)
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Create or reuse draft release
+        id: release
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          releases=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --slurp)
+          matches=$(jq -c --arg tag "$tag" 'add | map(select(.tag_name == $tag))' <<<"$releases")
+          count=$(jq 'length' <<<"$matches")
+          if [ "$count" -gt 1 ]; then
+            echo "Multiple releases exist for tag $tag; delete extras before releasing:" >&2
+            jq -r '.[] | "  #\(.id) draft=\(.draft)"' <<<"$matches" >&2
+            exit 1
+          fi
+          if [ "$count" -eq 1 ]; then
+            release_id=$(jq -r '.[0].id' <<<"$matches")
+            draft=$(jq -r '.[0].draft' <<<"$matches")
+            if [ "$draft" != "true" ]; then
+              echo "Release $tag is already published; refusing to rebuild it." >&2
+              exit 1
+            fi
+            echo "Reusing draft release #$release_id for $tag"
+          else
+            release_id=$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="$tag" \
+              -f name="Loom $tag" \
+              -f body="Desktop builds for Windows, Linux, and macOS." \
+              -F draft=true \
+              -F generate_release_notes=true \
+              --jq .id)
+            echo "Created draft release #$release_id for $tag"
+          fi
+          echo "release_id=${release_id}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prepare
     permissions:
       contents: write
     strategy:
@@ -60,37 +122,64 @@ jobs:
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          LOOM_BUILD_CHANNEL: release
+          LOOM_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
         with:
           projectPath: client
           args: ${{ matrix.args }}
-          tagName: ${{ github.ref_name }}
-          releaseName: Loom ${{ github.ref_name }}
-          releaseBody: "Desktop builds for Windows, Linux, and macOS."
-          generateReleaseNotes: true
-          releaseDraft: true
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          uploadUpdaterJson: false
 
-  publish:
-    needs: build
+  finalize:
+    needs: [prepare, build]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+
       - name: Create source archive with submodules
         run: |
-          archive_root="$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}"
+          archive_root="$RUNNER_TEMP/Loom-${TAG}"
           mkdir -p "$archive_root"
           git archive --format=tar HEAD | tar -xf - -C "$archive_root"
-          git submodule foreach --recursive 'mkdir -p "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}/$path" && git archive --format=tar HEAD | tar -xf - -C "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}/$path"'
-          tar -czf "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}-source.tar.gz" -C "$RUNNER_TEMP" "Loom-${GITHUB_REF_NAME}"
+          git submodule foreach --recursive 'mkdir -p "$RUNNER_TEMP/Loom-${TAG}/$path" && git archive --format=tar HEAD | tar -xf - -C "$RUNNER_TEMP/Loom-${TAG}/$path"'
+          tar -czf "$RUNNER_TEMP/Loom-${TAG}-source.tar.gz" -C "$RUNNER_TEMP" "Loom-${TAG}"
 
       - name: Upload source archive
-        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/Loom-${GITHUB_REF_NAME}-source.tar.gz" --clobber
+        run: gh release upload "$TAG" "$RUNNER_TEMP/Loom-${TAG}-source.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Collect release assets and signatures
+        run: |
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets' > "$RUNNER_TEMP/release-assets/assets.json"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release-assets" --pattern '*.sig'
+
+      - name: Generate latest.json
+        run: |
+          node scripts/generate-latest-json.mjs \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --assets-json "$RUNNER_TEMP/release-assets/assets.json" \
+            --sig-dir "$RUNNER_TEMP/release-assets" \
+            --notes "Loom ${TAG}" \
+            --output "$RUNNER_TEMP/release-assets/latest.json"
+
+      - name: Upload latest.json
+        run: gh release upload "$TAG" "$RUNNER_TEMP/release-assets/latest.json" --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Publish release
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

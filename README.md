@@ -4,7 +4,7 @@
 
 ## 运行
 
-需要 Rust 1.85+、Node.js 22.12+、pnpm 12.29，以及 Tauri 2。
+需要 Rust 1.92+、Node.js 22.12+、pnpm 12.29，以及 Tauri 2。
 
 ```sh
 cd client
@@ -27,6 +27,12 @@ cargo +stable fmt --all -- --check
 pnpm typecheck
 pnpm test:unit
 pnpm build
+```
+
+本地未配置 updater 签名私钥时，直接 `pnpm build` 会在签名阶段失败；需要本地打包请跳过签名：
+
+```sh
+pnpm tauri build --no-sign
 ```
 
 ## 致谢

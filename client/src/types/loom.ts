@@ -440,3 +440,22 @@ export interface BuildInfo {
   /** 内嵌 ONNX descriptor 对应的 ONNX 规范版本。 */
   onnxVersion: string;
 }
+
+/** 应用内更新检查状态，对应 `client/src-tauri/src/commands/app_update.rs`。 */
+export type AppUpdateStatus =
+  "unsupported" | "throttled" | "upToDate" | "available" | "error";
+
+export interface AppUpdateCheckResult {
+  status: AppUpdateStatus;
+  available: boolean;
+  currentVersion: string;
+  version: string | null;
+  body: string | null;
+  date: string | null;
+  reason: string | null;
+}
+
+export type AppUpdateEventPayload =
+  | { event: "started"; data: { contentLength: number | null } }
+  | { event: "progress"; data: { chunkLength: number } }
+  | { event: "finished"; data: Record<string, never> };

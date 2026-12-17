@@ -43,7 +43,8 @@ mod tests {
         assert_eq!(info.display_version, crate::build_info::display_version());
         assert_eq!(info.commit_hash, crate::build_info::commit_hash());
         assert!(!info.commit_hash.is_empty());
-        assert_eq!(info.channel, "dev");
+        assert_eq!(info.channel, crate::build_info::channel());
+        assert!(!info.channel.is_empty());
         assert_eq!(info.onnx_version, loom_onnx::DESCRIPTOR_ONNX_VERSION);
         assert!(!info.onnx_version.is_empty());
     }

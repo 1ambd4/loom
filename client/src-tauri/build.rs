@@ -18,6 +18,8 @@ fn main() {
 /// 前端「关于」面板照常展示版本号。
 fn configure_build_info() {
     println!("cargo:rerun-if-env-changed=LOOM_COMMIT_HASH");
+    println!("cargo:rerun-if-env-changed=LOOM_BUILD_CHANNEL");
+    println!("cargo:rerun-if-env-changed=LOOM_BUILD_VERSION");
 
     let manifest_dir = PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"),
@@ -26,6 +28,13 @@ fn configure_build_info() {
         .or_else(|| git_output(&manifest_dir, &["rev-parse", "--short=7", "HEAD"]))
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=LOOM_COMMIT_HASH={commit_hash}");
+
+    let package_version = env_trimmed("CARGO_PKG_VERSION").unwrap_or_else(|| "0.0.0".to_string());
+    let channel = env_trimmed("LOOM_BUILD_CHANNEL").unwrap_or_else(|| "dev".to_string());
+    let display_version =
+        env_trimmed("LOOM_BUILD_VERSION").unwrap_or_else(|| format!("{package_version}-{channel}"));
+    println!("cargo:rustc-env=LOOM_BUILD_CHANNEL={channel}");
+    println!("cargo:rustc-env=LOOM_BUILD_VERSION={display_version}");
 
     track_git_head(&manifest_dir);
 }

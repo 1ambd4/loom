@@ -74,7 +74,9 @@ pub(super) fn tensor_preview(
         let values = tensor_preview(proto, &parts, limit * 2)?;
         return Some(
             values
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|v| {
                     format!(
                         "{}{}{}i",
