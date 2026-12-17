@@ -124,6 +124,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           LOOM_BUILD_CHANNEL: release
           LOOM_BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_SIGNING_IDENTITY: "-"
         with:
           projectPath: client
           args: ${{ matrix.args }}
