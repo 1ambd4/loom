@@ -154,7 +154,9 @@ export interface MetaPair {
 }
 
 /** 一个节点，前端直接画。 */
-export interface RenderNode {
+export type NodeSummary = Pick<NodeDetail, "name" | "op_type">;
+
+export interface RenderNode<D = NodeSummary> {
   /**
    * 稳定 ID：`n{index}` 算子 / `in:{name}` 图输入 / `out:{name}` 图输出 /
    * `w:{name}` initializer（只在单侧 diff 或图输出时单独出现，其余 initializer
@@ -187,8 +189,8 @@ export interface RenderNode {
   status: DiffStatus;
   /** 角色。 */
   kind: NodeKind;
-  /** 完整详情。 */
-  detail: NodeDetail;
+  /** 首屏只带搜索和剖析需要的节点标识。 */
+  detail: D;
 }
 
 /**
@@ -293,13 +295,13 @@ export interface IssueView {
 }
 
 /** 一整张图的视图（单模型页）。 */
-export interface GraphView {
+export interface GraphView<D = NodeSummary> {
   /** 模型元信息。 */
   meta: ModelMeta;
   /** 图元信息。 */
   graph: GraphInfo;
   /** 节点（含伪节点）。 */
-  nodes: RenderNode[];
+  nodes: RenderNode<D>[];
   /** 边。 */
   edges: RenderEdge[];
   /** 图输入。 */
@@ -428,11 +430,11 @@ export interface MetaNote {
 }
 
 /** 双模型对比的完整视图。 */
-export interface DiffView {
+export interface DiffView<D = NodeSummary> {
   /** 左侧图的视图（`nodes` 已带 diff 状态）。 */
-  left: GraphView;
+  left: GraphView<D>;
   /** 右侧图的视图（`nodes` 已带 diff 状态）。 */
-  right: GraphView;
+  right: GraphView<D>;
   /** 统计。 */
   summary: DiffSummary;
   /** 变化节点的详情，只含 `changed` 的配对；`same` 不进这里。 */

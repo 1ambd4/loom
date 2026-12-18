@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { tensorPreview } from "@/lib/api";
@@ -8,13 +8,12 @@ import type {
   DiffSummary,
   NodeChangeView,
   NodeDetail,
-  ModelMeta,
   RenderNode,
 } from "@/types/loom";
 
 vi.mock("@/lib/api", () => ({ tensorPreview: vi.fn() }));
 
-function operatorNode(overrides: Partial<NodeDetail> = {}): RenderNode {
+function operatorNode(overrides: Partial<NodeDetail> = {}): RenderNode<NodeDetail> {
   return {
     id: "n0",
     label: "Gemm",
@@ -100,10 +99,10 @@ describe("Inspector", () => {
       preview: ["1", "2"],
     };
     vi.mocked(tensorPreview).mockResolvedValueOnce(["1", "2", "3", "9007199254740993"]);
-    render(<Inspector node={node} meta={{path: "test.onnx"} as ModelMeta} />);
+    render(<Inspector node={node} model={{ session: 1, side: "left" }} />);
     expect(tensorPreview).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", {name: "查看更多"}));
-    expect(tensorPreview).toHaveBeenCalledWith("test.onnx", "X", null);
+    expect(tensorPreview).toHaveBeenCalledWith({ session: 1, side: "left" }, "X", null);
     expect(await screen.findByText("[[1, 2], [3, 9007199254740993]]")).toBeVisible();
     expect(screen.queryByText("查看更多")).toBeNull();
   });
@@ -589,4 +588,22 @@ describe("DiffSummaryPanel", () => {
     expect(onSelect).toHaveBeenCalledWith("a3");
     expect(screen.queryByRole("button", { name: /conv.weight/ })).not.toBeVisible();
   });
+});
+
+
+it("keeps large added-node lists bounded and can locate nodes on the last page", () => {
+  const onSelectChange = vi.fn();
+  const added = Array.from({ length: 102 }, (_, index) => ({ id: "a" + index, label: "Node " + index, kind: "operator" as const }));
+  const summary: DiffSummary = { same: 0, changed: 0, added: added.length, removed: 0, added_values: 0, removed_values: 0, graph_issues: 0, empty: false, inputs: [], outputs: [], meta_notes: [] };
+  render(<DiffSummaryPanel summary={summary} added={added} changes={[]} onSelectChange={onSelectChange} />);
+  const section = screen.getByText("新增节点").closest("details")!;
+  fireEvent.click(section.querySelector("summary")!);
+  const list = within(section);
+  expect(list.getAllByRole("listitem")).toHaveLength(50);
+  fireEvent.click(list.getByRole("button", { name: "下一页" }));
+  expect(list.queryByRole("button", { name: "Node 0" })).toBeNull();
+  fireEvent.click(list.getByRole("button", { name: "下一页" }));
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  fireEvent.click(list.getByRole("button", { name: "Node 101" }));
+  expect(onSelectChange).toHaveBeenCalledWith("a101");
 });

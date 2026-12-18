@@ -61,9 +61,9 @@ use crate::category::category_for;
 use crate::dto::{
     AttrChangeView, AttrView, DiffStatus, DiffSummary, DiffView, GraphInfo, GraphPort, GraphStats,
     GraphView, InputChangeView, IssueView, MatchKind, MetaNote, MetaNoteKind, MetaPair, ModelMeta,
-    NodeChangeView, NodeDetail, NodeKind, OpsetView, PortChangeView, PortSourceChangeView,
-    RenderEdge, RenderNode, TensorMetaView, ValueRef, ValueSourceView, WeightDiffView,
-    WeightVerification,
+    NodeChangeView, NodeDetail, NodeKind, NodeLocation, NodeSummary, OpsetView, PortChangeView,
+    PortSourceChangeView, RenderEdge, RenderNode, TensorMetaView, ValueRef, ValueSourceView,
+    WeightDiffView, WeightVerification,
 };
 use crate::op_inputs::input_slot;
 use crate::Result;
@@ -71,6 +71,15 @@ use weights::{tensors, weight_changes, Tensors, WeightSide};
 
 /// 构建单模型视图。
 pub fn build_graph_view(model: &Model, graph: &Graph) -> Result<GraphView> {
+    graph_view(model, graph)
+}
+
+/// The desktop canvas doesn't need ports, attributes and tensor previews for every card.
+pub fn build_graph_summary(model: &Model, graph: &Graph) -> Result<GraphView<NodeSummary>> {
+    graph_view(model, graph)
+}
+
+fn graph_view<D: DetailPayload>(model: &Model, graph: &Graph) -> Result<GraphView<D>> {
     let identity = Identity::single(graph);
     Ok(build_side(model, graph, &identity, &tensors(model), None))
 }
@@ -83,6 +92,26 @@ pub fn build_diff_view(
     right_graph: &Graph,
     diff: &Diff,
 ) -> Result<DiffView> {
+    diff_view(left_model, left_graph, right_model, right_graph, diff)
+}
+
+pub fn build_diff_summary(
+    left_model: &Model,
+    left_graph: &Graph,
+    right_model: &Model,
+    right_graph: &Graph,
+    diff: &Diff,
+) -> Result<DiffView<NodeSummary>> {
+    diff_view(left_model, left_graph, right_model, right_graph, diff)
+}
+
+fn diff_view<D: DetailPayload>(
+    left_model: &Model,
+    left_graph: &Graph,
+    right_model: &Model,
+    right_graph: &Graph,
+    diff: &Diff,
+) -> Result<DiffView<D>> {
     let mut left_only_names: HashSet<String> = HashSet::new();
     let mut right_only_names: HashSet<String> = HashSet::new();
     for change in diff.inputs.iter().chain(diff.outputs.iter()) {
@@ -378,9 +407,6 @@ fn match_kind(method: MatchMethod) -> MatchKind {
 
 /// 同一份权重索引用于对比和绘制，单模型不输出差异状态。
 struct Layout<'a> {
-    proto: Option<&'a DynamicMessage>,
-    info: Tensors<'a>,
-    annotations: Tensors<'a>,
     opsets: OpsetSet,
     folded: HashMap<ValueId, String>,
     folded_nodes: HashSet<NodeId>,
@@ -605,38 +631,24 @@ fn chip_dims(dims: &[i64]) -> String {
     parts.join("\u{00D7}")
 }
 
-fn build_side(
+fn build_side<D: DetailPayload>(
     model: &Model,
     graph: &Graph,
     identity: &Identity,
     tensors: &Tensors,
     weights: Option<&HashMap<&str, DiffStatus>>,
-) -> GraphView {
+) -> GraphView<D> {
     let (folded, folded_nodes) = foldable_constants(graph, identity, model.graph().ok());
-    let index = |fields: &[&'static str], key: &str| {
-        let mut map = HashMap::new();
-        if let Ok(g) = model.graph() {
-            for field in fields {
-                for entry in messages(g, field) {
-                    if let Some(name) = stored(entry, key).and_then(|v| v.as_str()) {
-                        map.insert(name, entry);
-                    }
-                }
-            }
-        }
-        map
-    };
+    let details = D::FULL.then(|| DetailIndex::new(model));
+    let details = details.as_ref();
     let layout = Layout {
-        info: index(&["initializer", "value_info", "input", "output"], "name"),
-        annotations: index(&["quantization_annotation"], "tensor_name"),
-        proto: model.graph().ok(),
         opsets: model.opsets(),
         folded,
         folded_nodes,
         tensors,
         weights,
     };
-    let mut nodes: Vec<RenderNode> = Vec::new();
+    let mut nodes: Vec<RenderNode<D>> = Vec::with_capacity(graph.nodes.len());
 
     // 保持输入、直接输出的权重、图输出、算子的显示顺序。
     let mut inputs = Vec::new();
@@ -646,7 +658,7 @@ fn build_side(
         .into_iter()
         .filter(|v| !v.is_initializer())
     {
-        let node = value_node(value, NodeKind::GraphInput, identity);
+        let node = value_node(value, NodeKind::GraphInput, identity, graph, details);
         inputs.push(graph_port(value, &node));
         nodes.push(node);
     }
@@ -655,13 +667,16 @@ fn build_side(
         .iter()
         .filter(|v| v.is_initializer() && v.is_graph_output())
     {
-        let mut node = value_node(value, NodeKind::Initializer, identity);
-        node.detail.outputs.push(value_ref(value, graph, &layout));
-        node.detail.output_names.push("value".to_owned());
-        nodes.push(node);
+        nodes.push(value_node(
+            value,
+            NodeKind::Initializer,
+            identity,
+            graph,
+            details,
+        ));
     }
     for value in graph.graph_outputs() {
-        let node = value_node(value, NodeKind::GraphOutput, identity);
+        let node = value_node(value, NodeKind::GraphOutput, identity, graph, details);
         outputs.push(graph_port(value, &node));
         nodes.push(node);
     }
@@ -673,7 +688,7 @@ fn build_side(
             continue;
         }
         let entry = identity.node(node.id);
-        nodes.push(operator_node(graph, node, entry, &layout));
+        nodes.push(operator_node(graph, node, entry, &layout, details));
     }
 
     let edges = build_edges(graph, identity, &layout);
@@ -821,14 +836,175 @@ fn push_edge(
 // 节点
 // ---------------------------------------------------------------------------
 
-fn operator_node(graph: &Graph, node: &Node, entry: &NodeEntry, layout: &Layout) -> RenderNode {
-    let category = category_for(&node.op_type).map(|name| name.to_ascii_lowercase());
+pub struct DetailIndex<'a> {
+    proto: Option<&'a DynamicMessage>,
+    info: Tensors<'a>,
+    annotations: Tensors<'a>,
+    opsets: OpsetSet,
+    tensors: Tensors<'a>,
+}
+
+impl<'a> DetailIndex<'a> {
+    pub fn new(model: &'a Model) -> Self {
+        let proto = model.graph().ok();
+        let index = |fields: &[&'static str], key: &str| {
+            let mut map = HashMap::new();
+            if let Some(g) = proto {
+                for field in fields {
+                    for entry in messages(g, field) {
+                        if let Some(name) = stored(entry, key).and_then(|v| v.as_str()) {
+                            map.insert(name, entry);
+                        }
+                    }
+                }
+            }
+            map
+        };
+        Self {
+            proto,
+            info: index(&["initializer", "value_info", "input", "output"], "name"),
+            annotations: index(&["quantization_annotation"], "tensor_name"),
+            opsets: model.opsets(),
+            tensors: tensors(model),
+        }
+    }
+
+    pub fn detail(&self, graph: &Graph, location: NodeLocation) -> Option<NodeDetail> {
+        match location {
+            NodeLocation::Operator(id) => {
+                let node = graph.node(id)?;
+                let schema = crate::op_inputs::signature(
+                    &node.domain,
+                    &node.op_type,
+                    self.opsets.version(&node.domain),
+                );
+                let args = operator_args(node, schema);
+                Some(operator_detail(graph, node, schema, &args, self))
+            }
+            NodeLocation::Value(id, kind) => {
+                Some(value_detail(graph.value(id)?, kind, graph, self))
+            }
+        }
+    }
+}
+
+type Schema = Option<&'static crate::op_inputs::Signature>;
+
+trait DetailPayload {
+    const FULL: bool;
+    fn operator(
+        graph: &Graph,
+        node: &Node,
+        schema: Schema,
+        args: &[AttributeRow],
+        index: Option<&DetailIndex<'_>>,
+    ) -> Self;
+    fn value(value: &Value, kind: NodeKind, graph: &Graph, index: Option<&DetailIndex<'_>>)
+        -> Self;
+}
+
+impl DetailPayload for NodeSummary {
+    const FULL: bool = false;
+    fn operator(
+        _: &Graph,
+        node: &Node,
+        _: Schema,
+        _: &[AttributeRow],
+        _: Option<&DetailIndex<'_>>,
+    ) -> Self {
+        Self {
+            name: node.name.clone(),
+            op_type: node.op_type.clone(),
+            location: NodeLocation::Operator(node.id),
+        }
+    }
+    fn value(value: &Value, kind: NodeKind, _: &Graph, _: Option<&DetailIndex<'_>>) -> Self {
+        Self {
+            name: value.display_name(),
+            op_type: value_role(kind).1.to_owned(),
+            location: NodeLocation::Value(value.id, kind),
+        }
+    }
+}
+
+impl DetailPayload for NodeDetail {
+    const FULL: bool = true;
+    fn operator(
+        graph: &Graph,
+        node: &Node,
+        schema: Schema,
+        args: &[AttributeRow],
+        index: Option<&DetailIndex<'_>>,
+    ) -> Self {
+        operator_detail(graph, node, schema, args, index.expect("full detail index"))
+    }
+    fn value(
+        value: &Value,
+        kind: NodeKind,
+        graph: &Graph,
+        index: Option<&DetailIndex<'_>>,
+    ) -> Self {
+        value_detail(value, kind, graph, index.expect("full detail index"))
+    }
+}
+
+type AttributeRow = (usize, (String, String));
+
+fn operator_args(node: &Node, schema: Schema) -> Vec<AttributeRow> {
+    let mut args: Vec<_> = node
+        .attributes
+        .iter()
+        .enumerate()
+        .map(|(i, attr)| {
+            let data_type = schema.is_some_and(|s| s.data_types.contains(&attr.name));
+            (
+                i,
+                (
+                    attr.name.clone(),
+                    attribute_display_value(&attr.value, data_type),
+                ),
+            )
+        })
+        .collect();
+    args.sort_by(|(_, (a, _)), (_, (b, _))| a.cmp(b));
+    args
+}
+
+fn operator_node<D: DetailPayload>(
+    graph: &Graph,
+    node: &Node,
+    entry: &NodeEntry,
+    layout: &Layout,
+    index: Option<&DetailIndex<'_>>,
+) -> RenderNode<D> {
     let chips = node_chips(graph, node, layout);
     let schema = crate::op_inputs::signature(
         &node.domain,
         &node.op_type,
         layout.opsets.version(&node.domain),
     );
+    let args = operator_args(node, schema);
+    let detail = D::operator(graph, node, schema, &args, index);
+    RenderNode {
+        id: entry.id.clone(),
+        label: node.op_type.clone(),
+        category: category_for(&node.op_type).map(|name| name.to_ascii_lowercase()),
+        chips: chips.rows,
+        weight_status: chips.statuses,
+        args: args.into_iter().map(|(_, arg)| arg).collect(),
+        status: entry.status,
+        kind: NodeKind::Operator,
+        detail,
+    }
+}
+
+fn operator_detail(
+    graph: &Graph,
+    node: &Node,
+    schema: Schema,
+    args: &[AttributeRow],
+    index: &DetailIndex<'_>,
+) -> NodeDetail {
     let names = |slots: &[crate::op_inputs::Slot], count: usize| {
         (0..count)
             .map(|i| {
@@ -850,88 +1026,66 @@ fn operator_node(graph: &Graph, node: &Node, entry: &NodeEntry, layout: &Layout)
             }
         }
     }
-    let attributes = layout
-        .proto
+    let proto = index.proto;
+    let attributes = proto
         .and_then(|g| list(g, "node").get(node.index as usize))
         .and_then(|n| n.as_message())
         .map(|n| list(n, "attribute"))
         .unwrap_or_default();
     // Display order is alphabetical; each view keeps its original index for
     // on-demand tensor reads. Share the same value formatter with detail views.
-    let mut attributes = node
-        .attributes
+    let attributes = args
         .iter()
-        .enumerate()
-        .map(|(proto_index, attribute)| {
-            let data_type = schema.is_some_and(|s| s.data_types.contains(&attribute.name));
-            let value = attribute_display_value(&attribute.value, data_type);
-            (
-                attr_view(
-                    node.index as usize,
-                    proto_index,
-                    attribute,
-                    attributes.get(proto_index).and_then(|a| a.as_message()),
-                    data_type,
-                    value.clone(),
-                ),
-                value,
+        .map(|(i, (_, value))| {
+            let attribute = &node.attributes[*i];
+            attr_view(
+                node.index as usize,
+                *i,
+                attribute,
+                attributes.get(*i).and_then(|a| a.as_message()),
+                schema.is_some_and(|s| s.data_types.contains(&attribute.name)),
+                value.clone(),
             )
         })
-        .collect::<Vec<_>>();
-    attributes.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
-    let args = attributes
-        .iter()
-        .map(|(view, _)| (view.name.clone(), view.value.clone()))
         .collect();
-
-    RenderNode {
-        id: entry.id.clone(),
-        label: node.op_type.clone(),
-        category,
-        chips: chips.rows,
-        weight_status: chips.statuses,
-        args,
-        status: entry.status,
+    NodeDetail {
         kind: NodeKind::Operator,
-        detail: NodeDetail {
-            kind: NodeKind::Operator,
-            schema_version: schema.map(|s| s.version),
-            input_names,
-            output_names: names(
-                schema.map_or(&[], |s| s.outputs.as_slice()),
-                node.outputs.len(),
-            ),
-            op_id: node.op_id(),
-            op_type: node.op_type.clone(),
-            domain: node.domain.clone(),
-            name: node.name.clone(),
-            overload: node.overload.clone(),
-            doc_string: node.doc_string.clone(),
-            inputs: node
-                .inputs
-                .iter()
-                .map(|value| {
-                    value
-                        .and_then(|id| graph.value(id))
-                        .map(|value| value_ref(value, graph, layout))
-                })
-                .collect(),
-            outputs: node
-                .outputs
-                .iter()
-                .filter_map(|id| graph.value(*id))
-                .map(|value| value_ref(value, graph, layout))
-                .collect(),
-            attributes: attributes.into_iter().map(|(view, _)| view).collect(),
-            subgraph_count: node.subgraph_attrs.len(),
-            metadata: meta_pairs(&node.metadata),
-            input_shapes: Vec::new(),
-            output_shapes: Vec::new(),
-        },
+        schema_version: schema.map(|s| s.version),
+        input_names,
+        output_names: names(
+            schema.map_or(&[], |s| s.outputs.as_slice()),
+            node.outputs.len(),
+        ),
+        op_id: node.op_id(),
+        op_type: node.op_type.clone(),
+        domain: node.domain.clone(),
+        name: node.name.clone(),
+        overload: node.overload.clone(),
+        doc_string: node.doc_string.clone(),
+        inputs: node
+            .inputs
+            .iter()
+            .map(|value| {
+                value
+                    .and_then(|id| graph.value(id))
+                    .map(|value| value_ref(value, graph, index))
+            })
+            .collect(),
+        outputs: node
+            .outputs
+            .iter()
+            .filter_map(|id| graph.value(*id))
+            .map(|value| value_ref(value, graph, index))
+            .collect(),
+        attributes,
+        subgraph_count: node.subgraph_attrs.len(),
+        metadata: meta_pairs(&node.metadata),
+        input_shapes: Vec::new(),
+        output_shapes: Vec::new(),
     }
 }
 
-fn graph_port(value: &Value, node: &RenderNode) -> GraphPort {
+fn graph_port(value: &Value, node: &RenderNode<impl Sized>) -> GraphPort {
     GraphPort {
         id: value.id.to_string(),
         name: node.label.clone(),
@@ -940,13 +1094,23 @@ fn graph_port(value: &Value, node: &RenderNode) -> GraphPort {
     }
 }
 
-fn value_node(value: &Value, kind: NodeKind, identity: &Identity) -> RenderNode {
-    let (prefix, op_type) = match kind {
+fn value_role(kind: NodeKind) -> (&'static str, &'static str) {
+    match kind {
         NodeKind::GraphInput => ("in", "Input"),
         NodeKind::GraphOutput => ("out", "Output"),
         NodeKind::Initializer => ("w", "Constant"),
         NodeKind::Operator => unreachable!("operators are built by operator_node"),
-    };
+    }
+}
+
+fn value_node<D: DetailPayload>(
+    value: &Value,
+    kind: NodeKind,
+    identity: &Identity,
+    graph: &Graph,
+    index: Option<&DetailIndex<'_>>,
+) -> RenderNode<D> {
+    let (prefix, _) = value_role(kind);
     let name = value.display_name();
     let ty = value.ty.display();
     let args = if kind == NodeKind::Initializer {
@@ -972,25 +1136,44 @@ fn value_node(value: &Value, kind: NodeKind, identity: &Identity) -> RenderNode 
         args,
         status: identity.value_status(&name),
         kind,
-        detail: NodeDetail {
-            kind,
-            schema_version: None,
-            input_names: Vec::new(),
-            output_names: Vec::new(),
-            op_id: op_type.to_owned(),
-            op_type: op_type.to_owned(),
-            domain: String::new(),
-            name,
-            overload: String::new(),
-            doc_string: String::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            attributes: Vec::new(),
-            subgraph_count: 0,
-            metadata: Vec::new(),
-            input_shapes: Vec::new(),
-            output_shapes: vec![ty],
+        detail: D::value(value, kind, graph, index),
+    }
+}
+
+fn value_detail(
+    value: &Value,
+    kind: NodeKind,
+    graph: &Graph,
+    index: &DetailIndex<'_>,
+) -> NodeDetail {
+    let (_, op_type) = value_role(kind);
+    let initializer = kind == NodeKind::Initializer;
+    NodeDetail {
+        kind,
+        schema_version: None,
+        input_names: Vec::new(),
+        output_names: if initializer {
+            vec!["value".to_owned()]
+        } else {
+            Vec::new()
         },
+        op_id: op_type.to_owned(),
+        op_type: op_type.to_owned(),
+        domain: String::new(),
+        name: value.display_name(),
+        overload: String::new(),
+        doc_string: String::new(),
+        inputs: Vec::new(),
+        outputs: if initializer {
+            vec![value_ref(value, graph, index)]
+        } else {
+            Vec::new()
+        },
+        attributes: Vec::new(),
+        subgraph_count: 0,
+        metadata: Vec::new(),
+        input_shapes: Vec::new(),
+        output_shapes: vec![value.ty.display()],
     }
 }
 
@@ -998,7 +1181,7 @@ fn value_node(value: &Value, kind: NodeKind, identity: &Identity) -> RenderNode 
 // 值 / 属性 / 元信息
 // ---------------------------------------------------------------------------
 
-fn value_ref(value: &Value, graph: &Graph, layout: &Layout) -> ValueRef {
+fn value_ref(value: &Value, graph: &Graph, layout: &DetailIndex) -> ValueRef {
     let initializer = if let Some(meta) = &value.initializer {
         Some(tensor_meta_view(
             meta,
@@ -1344,7 +1527,7 @@ fn port_changes(
 /// 让摘要与图上实际着色的是同一批节点 —— 两个来源必然对不齐。
 /// 图输出权重已有独立节点，不能再通过权重报告重复计数。
 fn count_values(
-    view: &GraphView,
+    view: &GraphView<impl Sized>,
     graph: &Graph,
     weights: &[WeightDiffView],
     status: DiffStatus,
@@ -1367,7 +1550,7 @@ fn count_values(
             .count()
 }
 
-fn count_operators(view: &GraphView, status: DiffStatus) -> usize {
+fn count_operators(view: &GraphView<impl Sized>, status: DiffStatus) -> usize {
     view.nodes
         .iter()
         .filter(|node| node.kind == NodeKind::Operator && node.status == status)

@@ -1,11 +1,14 @@
 import { useMessages } from "@/lib/i18n";
-import { useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Activity, Workflow } from "lucide-react";
 import { SplitPane } from "@/components/layout";
 import { NodeSearch } from "./NodeSearch";
 import { Spinner } from "@/components/Spinner";
 import { DiffSummaryPanel } from "@/components/panels/DiffSummaryPanel";
-import { Inspector } from "@/components/panels/Inspector";
+import {
+  useNodeDetailCache,
+  WorkspaceInspector,
+} from "@/components/panels/Inspector";
 import {
   ProfileControls,
   ProfilePanel,
@@ -18,7 +21,10 @@ import {
   type NetronGraphHandle,
 } from "@/netron-render/NetronGraph";
 import { createViewportSync } from "@/netron-render/viewportSync";
-import { useSharedLayout } from "@/netron-render/useSharedLayout";
+import {
+  createSharedLayout,
+  type SharedLayoutCoordinator,
+} from "@/netron-render/sharedLayout";
 import type { RenderNode } from "@/netron-render/types";
 import type { DiffView, GraphView } from "@/types/loom";
 
@@ -60,7 +66,7 @@ interface WorkspaceProps<T> {
   onScale: (scale: number) => void;
   showAttributes: boolean;
   showMinimap: boolean;
-  view: T;
+  view: T & { session: number };
 }
 
 export function SingleWorkspace({
@@ -89,12 +95,11 @@ export function SingleWorkspace({
   const { graph } = useMessages();
   const [selectedId, select] = useState<string | null>(null);
   const [timeline, setTimeline] = useState(false);
+  const detailCache = useNodeDetailCache();
   const nodes = useGraphNodes(view);
   const profile = useProfile(view, profileLabelCount);
   const selected =
-    selectedId === null
-      ? null
-      : (view.nodes.find((n) => n.id === selectedId) ?? null);
+    selectedId === null ? null : (profile.nodes.get(selectedId) ?? null);
   function focus(id: string) {
     select(id);
     graphRef.current?.focusNode(id);
@@ -209,8 +214,10 @@ export function SingleWorkspace({
                 onDeselect={() => selectNode(null)}
               />
             ) : (
-              <Inspector
+              <WorkspaceInspector
                 node={selected}
+                cache={detailCache}
+                model={{ session: view.session, side: "left" }}
                 onBack={() => select(null)}
                 meta={view.meta}
                 onnxVersion={onnxVersion}
@@ -237,55 +244,98 @@ export function DiffWorkspace({
   const [selected, setSelected] = useState<GraphView["nodes"][number] | null>(
     null,
   );
+  const detailCache = useNodeDetailCache();
   const selectedId = selected?.id ?? null;
+  const byId = useMemo(
+    () => ({
+      left: new Map(view.left.nodes.map((node) => [node.id, node])),
+      right: new Map(view.right.nodes.map((node) => [node.id, node])),
+    }),
+    [view],
+  );
+  const added = useMemo(
+    () => view.right.nodes.filter((n) => n.status === "added"),
+    [view.right.nodes],
+  );
+  const removed = useMemo(
+    () => view.left.nodes.filter((n) => n.status === "removed"),
+    [view.left.nodes],
+  );
   function select(id: string | null) {
+    if (id === null) pendingFocus.current = null;
     setSelected(
-      view.left.nodes.find((n) => n.id === id) ??
-        view.right.nodes.find((n) => n.id === id) ??
-        null,
+      id === null ? null : (byId.left.get(id) ?? byId.right.get(id) ?? null),
     );
   }
   const [expandedWeightId, expandWeight] = useState<string | null>(null);
   const viewportSync = useMemo(createViewportSync, []);
   const left = useGraphNodes(view.left);
   const right = useGraphNodes(view.right);
-  const layout = useSharedLayout(
-    left,
-    right,
-    view.left.edges,
-    view.right.edges,
-    view.left.inputs,
-    view.right.inputs,
-    showAttributes,
+  const [attempt, retry] = useState(0);
+  const layout = useMemo(
+    () =>
+      createSharedLayout({
+        left: { nodes: left, edges: view.left.edges, inputs: view.left.inputs },
+        right: {
+          nodes: right,
+          edges: view.right.edges,
+          inputs: view.right.inputs,
+        },
+      }),
+    [view, left, right, showAttributes, attempt],
   );
-  if (!layout) return <Loading label={graph.sharedLayout} />;
+  const [progress, setProgress] = useState<{
+    build: SharedLayoutCoordinator;
+    ready: number;
+    failed?: boolean;
+  }>();
+  useEffect(() => layout.retain(), [layout]);
+  const pendingFocus = useRef<string | null>(null);
+  const failed = progress?.build === layout && progress.failed;
+  const ready = progress?.build === layout && progress.ready >= 2;
 
   const selectedSide =
-    selected && view.right.nodes.includes(selected) ? "right" : "left";
-  // 两侧共享坐标和画布范围，滚动、缩放和列表定位都以同一坐标系为准。
+    selected && byId.right.get(selected.id) === selected ? "right" : "left";
+  function focusPoint(id: string) {
+    const point = layout.layout?.coords[id];
+    if (point) viewportSync.focus(point);
+    else pendingFocus.current = id;
+  }
+  function focus(id: string) {
+    select(id);
+    focusPoint(id);
+  }
   const shared = {
-    coords: layout.coords,
-    routes: layout.routes,
-    openBox: layout.openBox,
-    openingBox: layout.openingBox ?? undefined,
-    contentBox: layout.box,
+    sharedLayout: layout,
     viewportSync,
     selectedId,
     showMinimap,
     onBackgroundClick: () => select(null),
+    onReady: () => {
+      if (pendingFocus.current) {
+        const id = pendingFocus.current;
+        pendingFocus.current = null;
+        focusPoint(id);
+      }
+      setProgress((prev) =>
+        prev?.build === layout
+          ? { ...prev, ready: prev.ready + 1 }
+          : { build: layout, ready: 1 },
+      );
+    },
+    onError: (error: unknown) => {
+      if (!layout.failed) console.error("[shared-layout]", error);
+      layout.cancel(error);
+      setProgress({ build: layout, ready: 0, failed: true });
+    },
     className: "h-full w-full",
   };
-  function focus(id: string) {
-    select(id);
-    const point = shared.coords[id];
-    if (point) viewportSync.focus(point);
-  }
 
   return (
     <SplitPane
       collapsed={!sidebarOpen}
       left={
-        <div className="flex h-full min-h-0">
+        <div className="relative flex h-full min-h-0">
           {(["left", "right"] as const).map((side) => (
             <div
               key={side}
@@ -306,19 +356,40 @@ export function DiffWorkspace({
                   {view[side].meta.file_name}
                 </p>
               </div>
-              <NetronGraph
-                {...shared}
-                onNodeClick={(id) =>
-                  setSelected(view[side].nodes.find((n) => n.id === id) ?? null)
-                }
-                ref={side === "left" ? graphRef : null}
-                onScale={side === "left" ? onScale : undefined}
-                nodes={side === "left" ? left : right}
-                edges={view[side].edges}
-                showAttributes={showAttributes}
-              />
+              {!failed && (
+                <NetronGraph
+                  {...shared}
+                  side={side}
+                  onNodeClick={(id) => setSelected(byId[side].get(id) ?? null)}
+                  ref={side === "left" ? graphRef : null}
+                  onScale={side === "left" ? onScale : undefined}
+                  nodes={side === "left" ? left : right}
+                  edges={view[side].edges}
+                  showAttributes={showAttributes}
+                />
+              )}
             </div>
           ))}
+          {!ready && !failed && (
+            <div className="pointer-events-none absolute inset-0">
+              <Loading label={graph.sharedLayout} />
+            </div>
+          )}
+          {failed && (
+            <div
+              role="alert"
+              className="absolute inset-0 grid place-content-center gap-2 bg-background p-4 text-center text-sm"
+            >
+              <p>{graph.layoutFailed}</p>
+              <button
+                type="button"
+                className="text-primary underline"
+                onClick={() => retry((n) => n + 1)}
+              >
+                {graph.retryLayout}
+              </button>
+            </div>
+          )}
         </div>
       }
       right={
@@ -330,24 +401,26 @@ export function DiffWorkspace({
             right={view.right}
             onSelect={(node) => {
               setSelected(node);
-              const point = shared.coords[node.id];
-              if (point) viewportSync.focus(point);
+              focusPoint(node.id);
             }}
           />
-          {selected ? (
-            <Inspector
+          {selected && (
+            <WorkspaceInspector
               node={selected}
+              cache={detailCache}
+              model={{ session: view.session, side: selectedSide }}
               onBack={() => select(null)}
               comparisonSide={selectedSide === "right" ? "B" : "A"}
               meta={view[selectedSide].meta}
             />
-          ) : (
+          )}
+          <div hidden={selected !== null} className="min-h-0 flex-1">
             <DiffSummaryPanel
               summary={view.summary}
               changes={view.changes}
               weights={view.weights}
-              added={view.right.nodes.filter((n) => n.status === "added")}
-              removed={view.left.nodes.filter((n) => n.status === "removed")}
+              added={added}
+              removed={removed}
               selectedId={selectedId}
               expandedWeightId={expandedWeightId}
               onSelectChange={focus}
@@ -356,7 +429,7 @@ export function DiffWorkspace({
                 expandWeight((current) => (current === id ? null : id))
               }
             />
-          )}
+          </div>
         </>
       }
     />

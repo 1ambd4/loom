@@ -1,11 +1,13 @@
 # 从 ONNX 文件到双图对比
 
-[模型命令](../../client/src-tauri/src/commands/model.rs)是两条路径的入口。每次调用都从文件重新构建模型和图，命令之间没有共享的模型缓存。
+[模型命令](../../client/src-tauri/src/commands/model.rs)在后台线程读取、解析和比较文件。打开或对比时，桌面端只发送绘图、搜索所需字段和对比汇总；Rust 保留当前工作区的模型和图。新的加载开始时释放旧工作区，切换节点或展开张量时复用当前模型。
 
 | Tauri 命令 | 输入 | Rust 处理过程 | 前端收到的结果 |
 | --- | --- | --- | --- |
-| `open_model` | 一个文件路径 | 解析模型，构建图，生成单侧视图 | `GraphView` |
-| `diff_models` | 左、右文件路径 | 分别构建图，配对节点，汇总差异与布局数据 | `DiffView` |
+| `open_model` | 一个文件路径 | 解析模型，构建图，生成单侧视图 | `GraphView<NodeSummary>` 和会话编号 |
+| `diff_models` | 左、右文件路径 | 分别构建图，配对节点，汇总差异与布局数据 | `DiffView<NodeSummary>` 和会话编号 |
+| `node_detail` | 会话、A/B 侧、节点 ID | 根据该侧模型的原始节点索引生成详情 | 单个 `NodeDetail` |
+| `tensor_preview` | 会话、A/B 侧、张量标识 | 从已解析模型中读取有界预览 | 预览数值 |
 
 ## 模型和图各自保存什么
 

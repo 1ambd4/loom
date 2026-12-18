@@ -60,7 +60,7 @@ export function GraphMinimap({
       added: [],
       removed: [],
     };
-    let selectedPath = "";
+    const nodePaths = new Map<string, string>();
 
     for (const spec of nodes) {
       const node = handle.nodeMap.get(spec.id);
@@ -81,7 +81,7 @@ export function GraphMinimap({
       const top = cy - nodeHeight / 2;
       const path = `M${fixed(left)} ${fixed(top)}h${fixed(nodeWidth)}v${fixed(nodeHeight)}h-${fixed(nodeWidth)}Z`;
       paths[spec.status ?? "same"].push(path);
-      if (spec.id === selectedId) selectedPath = path;
+      nodePaths.set(spec.id, path);
     }
 
     const edgePath = edges
@@ -96,14 +96,13 @@ export function GraphMinimap({
 
     return {
       edgePath,
-      paths,
-      selectedPath,
+      paths: Object.fromEntries(Object.entries(paths).map(([status, parts]) => [status, parts.join("")])) as Record<DiffStatus, string>,
+      nodePaths,
     };
   }, [
     edges,
     handle,
     nodes,
-    selectedId,
     snapshot?.content.height,
     snapshot?.content.width,
     snapshot?.content.x,
@@ -111,6 +110,7 @@ export function GraphMinimap({
   ]);
 
   if (!snapshot || !geometry) return null;
+  const selectedPath = selectedId ? geometry.nodePaths.get(selectedId) : undefined;
   const contentWidth = Math.max(1, snapshot.content.width);
   const contentHeight = Math.max(1, snapshot.content.height);
   const viewportX =
@@ -219,13 +219,13 @@ export function GraphMinimap({
             <path
               key={status}
               className={`graph-minimap-nodes graph-minimap-nodes-${status}`}
-              d={geometry.paths[status].join("")}
+              d={geometry.paths[status]}
             />
           ))}
-          {geometry.selectedPath && (
+          {selectedPath && (
             <path
               className="graph-minimap-selected"
-              d={geometry.selectedPath}
+              d={selectedPath}
             />
           )}
           <rect

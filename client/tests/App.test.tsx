@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import {
   act,
   fireEvent,
@@ -9,13 +10,16 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
-import type { DiffView, GraphView, ProfileTrace, TraceEvent } from "@/types/loom";
+import type { ModelRef } from "@/lib/api";
+import type { DiffView, GraphView, NodeDetail, ProfileTrace, TraceEvent } from "@/types/loom";
 
 // jsdom 没有 Tauri IPC 和原生文件对话框，测试在边界处提供响应。
 const openDialog = vi.fn();
 const openModel = vi.fn();
 const diffModels = vi.fn();
 const readProfile = vi.fn();
+const readNode = vi.fn<(model: ModelRef, id: string) => Promise<NodeDetail>>();
+let currentView: GraphView<NodeDetail> | DiffView<NodeDetail> | undefined;
 type NativeDropPayload =
   | { type: "enter" | "drop"; paths: string[]; position: { x: number; y: number } }
   | { type: "over"; position: { x: number; y: number } }
@@ -46,18 +50,16 @@ vi.mock("@tauri-apps/api/webview", () => ({
 // `layoutUnion` 是「diff 两侧共享布局」的落点。这里包一层但不改行为：
 // 单模型路径仍然走真实实现，只有 diff 用例会去断言它被调用过。
 const layoutUnionCalls: unknown[][] = [];
-const measureCalls: Array<{ showAttributes?: boolean }> = [];
+const measureCalls: HTMLElement[] = [];
 vi.mock("@/netron-render/core", async () => {
   const actual = await vi.importActual<typeof import("@/netron-render/core")>(
     "@/netron-render/core",
   );
   return {
     ...actual,
-    measureNodeSizes: (specs: { showAttributes?: boolean }) => {
-      measureCalls.push(specs);
-      return actual.measureNodeSizes(
-        specs as Parameters<typeof actual.measureNodeSizes>[0],
-      );
+    buildAndMeasure: (...args: Parameters<typeof actual.buildAndMeasure>) => {
+      measureCalls.push(args[1]);
+      return actual.buildAndMeasure(...args);
     },
     layoutUnion: (...args: unknown[]) => {
       layoutUnionCalls.push(args);
@@ -70,13 +72,26 @@ vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return {
     ...actual,
-    openModel: (path: string) => openModel(path),
-    diffModels: (left: string, right: string) => diffModels(left, right),
+    openModel: async (path: string) => {
+      const view: GraphView<NodeDetail> = await openModel(path);
+      currentView = view;
+      return { ...view, session: 1, nodes: summaryNodes(view) };
+    },
+    diffModels: async (left: string, right: string) => {
+      const view: DiffView<NodeDetail> = await diffModels(left, right);
+      currentView = view;
+      return { ...view, session: 1, left: { ...view.left, nodes: summaryNodes(view.left) }, right: { ...view.right, nodes: summaryNodes(view.right) } };
+    },
+    nodeDetail: (ref: ModelRef, id: string) => readNode(ref, id),
   };
 });
 
+function summaryNodes(view: GraphView<NodeDetail>) {
+  return view.nodes.map(({ detail: { name, op_type }, ...node }) => ({ ...node, detail: { name, op_type } }));
+}
+
 /** 最小可用的单模型视图；只填 UI 会真正读到的字段。 */
-function fakeGraphView(fileName: string): GraphView {
+function fakeGraphView(fileName: string): GraphView<NodeDetail> {
   return {
     meta: {
       path: `/tmp/${fileName}`,
@@ -150,7 +165,7 @@ function fakeGraphView(fileName: string): GraphView {
  *
  * 与单模型视图共用卡片结构，只覆盖 diff 专属字段（`summary` / `changes`）。
  */
-function fakeDiffView(): DiffView {
+function fakeDiffView(): DiffView<NodeDetail> {
   const left = fakeGraphView("left.onnx");
   const right = fakeGraphView("right.onnx");
   // 让两侧节点集合**真的不同**：右侧多一个 n1。共享布局必须在并集上跑，
@@ -221,6 +236,14 @@ async function emitNativeDrop(payload: NativeDropPayload): Promise<void> {
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    currentView = undefined;
+    readNode.mockReset();
+    readNode.mockImplementation(async ({ side }, id) => {
+      const graph = currentView && ("left" in currentView ? currentView[side] : currentView);
+      const node = graph?.nodes.find((entry) => entry.id === id);
+      if (!node) throw Error("fixture missing node");
+      return node.detail;
+    });
     nativeDropHandler = undefined;
     layoutUnionCalls.length = 0;
     measureCalls.length = 0;
@@ -741,7 +764,7 @@ describe("App", () => {
       expect(graphs().every(graph => graph.querySelector("svg")?.isConnected)).toBe(true);
       expect(counts()).toEqual([2, 4]);
     });
-    expect(measureCalls.at(-1)?.showAttributes).toBe(true);
+    expect(measureCalls).toEqual(graphs());
     expect(graphs()[0].textContent).toContain("alpha = 0.1");
     expect(graphs()[1].textContent).toContain("alpha = 0.2");
     const initialLayouts = layoutUnionCalls.length;
@@ -752,6 +775,7 @@ describe("App", () => {
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
     await waitFor(() => {
+      expect(layoutUnionCalls.length).toBeGreaterThan(initialLayouts);
       expect(counts()).toEqual([1, 2]);
       expect(graphs().every((graph) => {
         const svg = graph.querySelector("svg");
@@ -760,7 +784,7 @@ describe("App", () => {
     });
     expect(window.localStorage.getItem("loom-show-attributes")).toBe("false");
     expect(layoutUnionCalls.length).toBeGreaterThan(initialLayouts);
-    expect(measureCalls.at(-1)?.showAttributes).toBe(false);
+    expect(measureCalls).toEqual([...graphs(), ...graphs()]);
     expect(graphs().map(graph => graph.querySelector("svg"))).not.toEqual(previousSvgs);
     for (const graph of graphs()) expect(graph.textContent).not.toContain("alpha");
   });
@@ -819,7 +843,7 @@ describe("App", () => {
   it("对比模式双向滚动，工具栏缩放和重置同时作用于两张图", async () => {
     openDialog.mockResolvedValueOnce("/tmp/left.onnx").mockResolvedValueOnce("/tmp/right.onnx");
     diffModels.mockResolvedValue(fakeDiffView());
-    render(<App />);
+    render(<StrictMode><App /></StrictMode>);
     fireEvent.click(toolbarButton("对比模型"));
 
     const widths = () => Array.from(
@@ -872,7 +896,7 @@ describe("App", () => {
     const row = screen.getByRole("button", { name: "Add" });
     fireEvent.click(screen.getByText("新增节点"));
     fireEvent.click(row);
-    expect(screen.getByRole("heading", { level: 2, name: "ai.onnx::Relu" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "ai.onnx::Relu" })).toBeInTheDocument();
     expect(screen.getByText("输入")).toBeInTheDocument();
     expect(right.querySelector(".diff-added.diff-focused")).toBeTruthy();
     expect(left.scrollTop).toBeLessThan(8000);
@@ -881,7 +905,7 @@ describe("App", () => {
     expect(screen.getByText("节点变化")).toBeInTheDocument();
     expect(screen.queryByText("输入")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("节点变化"));
-    fireEvent.click(screen.getByRole("button", { name: /Relu/ }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Relu/ })); });
     expect(document.querySelectorAll(".diff-changed.diff-focused")).toHaveLength(2);
     expect(right.querySelector(".diff-added.diff-focused")).toBeNull();
   });
@@ -909,7 +933,7 @@ describe("App", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { level: 2, name: "ai.onnx::Relu" })).toBeInTheDocument();
       expect(screen.getByText("输入")).toBeInTheDocument();
-      expect(screen.queryByText("节点变化")).not.toBeInTheDocument();
+      expect(screen.getByText("节点变化")).not.toBeVisible();
     });
 
     await act(async () => {
@@ -918,6 +942,33 @@ describe("App", () => {
     expect(screen.getByText("节点变化")).toBeInTheDocument();
     expect(screen.queryByText("输入")).not.toBeInTheDocument();
     expect(graph.querySelectorAll("g.node.diff-focused")).toHaveLength(0);
+  });
+
+  it("按需读取左右节点详情并忽略晚到的旧选择", async () => {
+    const view = fakeDiffView();
+    const left = view.left.nodes[0];
+    const right = view.right.nodes[0];
+    left.detail.op_id = "left::Relu";
+    right.detail.op_id = "right::Relu";
+    let finishLeft!: (value: NodeDetail) => void;
+    readNode.mockReturnValueOnce(new Promise((resolve) => { finishLeft = resolve; }));
+    openDialog.mockResolvedValueOnce(view.left.meta.path).mockResolvedValueOnce(view.right.meta.path);
+    diffModels.mockResolvedValue(view);
+    render(<App />);
+    fireEvent.click(toolbarButton("对比模型"));
+    await waitFor(() => expect(document.querySelectorAll("[data-graph-ready]")).toHaveLength(2));
+    expect(readNode).not.toHaveBeenCalled();
+    const [a, b] = document.querySelectorAll(".netron-graph");
+    fireEvent.click(a.querySelector('[data-node-id="n0"]')!);
+    expect(readNode).toHaveBeenCalledWith({ session: 1, side: "left" }, "n0");
+    fireEvent.click(b.querySelector('[data-node-id="n0"]')!);
+    expect(await screen.findByRole("heading", { name: "right::Relu" })).toBeInTheDocument();
+    await act(async () => finishLeft(left.detail));
+    expect(screen.queryByRole("heading", { name: "left::Relu" })).toBeNull();
+    fireEvent.click(b);
+    await act(async () => fireEvent.click(b.querySelector('[data-node-id="n0"]')!));
+    expect(screen.getByRole("heading", { name: "right::Relu" })).toBeInTheDocument();
+    expect(readNode).toHaveBeenCalledTimes(2);
   });
 
   it("两次选择里取消任一次都退回空状态", async () => {

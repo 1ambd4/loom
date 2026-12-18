@@ -31,12 +31,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(commands::AppUpdateState::default())
+        .manage(commands::ModelState::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_build_info,
             commands::get_app_update_state,
             commands::check_app_update,
             commands::install_app_update,
             commands::open_model,
+            commands::node_detail,
             commands::tensor_preview,
             commands::diff_models,
             commands::read_profile,

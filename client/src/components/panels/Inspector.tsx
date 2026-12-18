@@ -1,8 +1,16 @@
 import { useMessages } from "@/lib/i18n";
-import { tensorPreview } from "@/lib/api";
+import {
+  describeCommandError,
+  nodeDetail,
+  tensorPreview,
+  type ModelRef,
+} from "@/lib/api";
+import { Spinner } from "@/components/Spinner";
 import {
   createContext,
   useContext,
+  useEffect,
+  useRef,
   useState,
   Fragment,
   type ComponentType,
@@ -30,7 +38,7 @@ import type {
   ValueRef,
 } from "@/types/loom";
 
-const ModelPath = createContext<string | null>(null);
+const ModelContext = createContext<ModelRef | null>(null);
 
 const KIND_ICONS: Record<NodeKind, ComponentType<{ className?: string }>> = {
   operator: Box,
@@ -41,7 +49,8 @@ const KIND_ICONS: Record<NodeKind, ComponentType<{ className?: string }>> = {
 
 export interface InspectorProps {
   /** 当前选中的节点；``null`` 时显示模型信息。 */
-  node: RenderNode | null;
+  node: RenderNode<NodeDetail> | null;
+  model?: ModelRef;
   onBack?: () => void;
   comparisonSide?: "A" | "B";
   /** 当前模型的元信息；没有打开模型时为 ``null``。 */
@@ -49,6 +58,109 @@ export interface InspectorProps {
   /** 解析该模型所用的 ONNX schema 版本（来自后端 `DESCRIPTOR_ONNX_VERSION`）。 */
   onnxVersion?: string | null;
   className?: string;
+}
+
+const DETAIL_CACHE_SIZE = 64;
+
+export function useNodeDetailCache() {
+  return useRef(new Map<string, NodeDetail>()).current;
+}
+
+/** Cache only visited cards, scoped to this mounted workspace and model side. */
+export function WorkspaceInspector({
+  node,
+  model,
+  cache,
+  ...props
+}: Omit<InspectorProps, "node" | "model"> & {
+  node: RenderNode | null;
+  model: ModelRef;
+  cache: Map<string, NodeDetail>;
+}): JSX.Element {
+  const messages = useMessages();
+  const { inspector, diff } = messages;
+  const [failed, setFailed] = useState<{ key: string; cause: unknown } | null>(
+    null,
+  );
+  const [attempt, retry] = useState(0);
+  const [, refresh] = useState(0);
+  const { session, side } = model;
+  const id = node?.id;
+  const key = JSON.stringify([session, side, id]);
+  const detail = cache.get(key);
+
+  useEffect(() => {
+    if (id === undefined || cache.has(key)) return;
+    let active = true;
+    nodeDetail({ session, side }, id)
+      .then((value) => {
+        if (!active) return;
+        if (cache.size >= DETAIL_CACHE_SIZE) {
+          cache.delete(cache.keys().next().value!);
+        }
+        cache.set(key, value);
+        setFailed(null);
+        refresh((revision) => revision + 1);
+      })
+      .catch((cause: unknown) => {
+        if (active) setFailed({ key, cause });
+      });
+    return () => {
+      active = false;
+    };
+  }, [cache, session, side, id, key, attempt]);
+
+  if (!node || detail) {
+    return (
+      <Inspector
+        {...props}
+        model={model}
+        node={node && detail ? { ...node, detail } : null}
+      />
+    );
+  }
+
+  const error = failed?.key === key ? failed : null;
+  return (
+    <section className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-background p-4">
+      {props.onBack && (
+        <button
+          type="button"
+          className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          onClick={props.onBack}
+        >
+          <ArrowLeft className="size-3.5" />
+          {props.comparisonSide ? diff.overview : inspector.modelOverview}
+        </button>
+      )}
+      <h2 className="break-words font-mono text-sm font-semibold">
+        {node.detail.name || node.label}
+      </h2>
+      {error ? (
+        <div role="alert" className="space-y-2 text-xs">
+          <p>{inspector.detailFailed}</p>
+          <p className="break-words text-muted-foreground">
+            {describeCommandError(error.cause, messages)}
+          </p>
+          <button
+            type="button"
+            className="text-primary underline"
+            onClick={() => {
+              setFailed(null);
+              retry((value) => value + 1);
+            }}
+          >
+            {inspector.retry}
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Spinner label={inspector.reading} />
+          {inspector.reading}
+        </div>
+      )}
+    </section>
+  );
 }
 
 /** 节点详情沿用后端的展示字符串，仅合并重复信息。 */
@@ -83,9 +195,9 @@ export function Inspector(props: InspectorProps): JSX.Element {
   const subtitle = detail.kind === "operator" ? detail.name : detail.op_id;
 
   return (
-    <ModelPath.Provider value={meta?.path ?? null}>
+    <ModelContext.Provider value={props.model ?? null}>
       <div
-        key={JSON.stringify([meta?.path, node.id])}
+        key={JSON.stringify([props.model?.session, props.model?.side, node.id])}
         className={cn(
           "h-full min-h-0 overflow-y-auto bg-background pb-4 [overflow-wrap:anywhere]",
           className,
@@ -230,7 +342,7 @@ export function Inspector(props: InspectorProps): JSX.Element {
           </DetailGroup>
         )}
       </div>
-    </ModelPath.Provider>
+    </ModelContext.Provider>
   );
 }
 
@@ -542,18 +654,18 @@ function TensorDetails({
 }): JSX.Element {
   const { inspector } = useMessages();
   const stored = tensorType(tensor);
-  const path = useContext(ModelPath);
+  const model = useContext(ModelContext);
   const [expanded, setExpanded] = useState<string[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const values = expanded ?? tensor.preview;
   async function expand() {
-    if (!path || loading) return;
+    if (!model || loading) return;
     setLoading(true);
     setFailed(false);
     try {
       const result = await tensorPreview(
-        path,
+        model,
         name ?? "",
         tensor.location ?? null,
       );
@@ -590,7 +702,7 @@ function TensorDetails({
           {truncated && (
             <p>
               {inspector.valuePreview(values.length, tensor.elements)}
-              {path && !expanded && (
+              {model && !expanded && (
                 <button
                   type="button"
                   disabled={loading}

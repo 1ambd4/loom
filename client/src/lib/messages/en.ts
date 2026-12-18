@@ -83,6 +83,9 @@ export const en = {
     viewModel: "Model view",
     profiling: "Profiling",
     sharedLayout: "Calculating shared layout…",
+    retryLayout: "Retry layout",
+    drawing: "Drawing the graph…",
+    layoutFailed: "Could not render the graph",
     resizePanes: "Resize panes",
     minimapLabel: "Graph minimap",
     minimap: "Minimap",
@@ -211,6 +214,8 @@ export const en = {
     move: "Move time window",
   },
   diff: {
+    pageRange: (start: number, end: number, count: number) =>
+      `${start}–${end} of ${count}`,
     anchor: "Graph inputs or outputs matched by name",
     exact: "Identical upstream structure",
     local: "Same operator and attributes, different topology",
@@ -310,6 +315,8 @@ export const en = {
     valuePreview: (shown: number, total: number) =>
       `Showing the first ${shown} of ${total} values`,
     reading: "Reading…",
+    retry: "Retry",
+    detailFailed: "Could not read node details",
     showMore: "Show more",
     readFailed: "Couldn't read more values. Reopen the model and try again.",
     externalValues: (file: string) =>

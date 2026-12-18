@@ -1,6 +1,6 @@
 import { useMessages } from "@/lib/i18n";
 import type { Messages } from "@/lib/messages/zh";
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import {
   ArrowRight,
   Columns2,
@@ -11,6 +11,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
+import { PagedList } from "@/components/panels/PagedList";
 import { DetailGroup } from "@/components/panels/DetailGroup";
 import { cn } from "@/lib/utils";
 import type {
@@ -38,6 +39,9 @@ export interface SideNode {
    */
   kind: NodeKind;
 }
+
+const NO_NODES: SideNode[] = [];
+const NO_WEIGHTS: WeightDiffView[] = [];
 
 export interface DiffSummaryPanelProps {
   summary: DiffSummary;
@@ -75,9 +79,9 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
   const {
     summary,
     changes,
-    added = [],
-    removed = [],
-    weights = [],
+    added = NO_NODES,
+    removed = NO_NODES,
+    weights = NO_WEIGHTS,
     onSelectChange,
     onSelectWeight,
     onSelectConsumer,
@@ -85,18 +89,43 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
     expandedWeightId,
     className,
   } = props;
-  const verifiedWeights = weights.filter(
-    (weight) => weight.verification === "verified",
+  const [verifiedWeights, unverifiedWeights] = useMemo(
+    () => [
+      weights.filter((weight) => weight.verification === "verified"),
+      weights.filter((weight) => weight.verification === "unverified"),
+    ],
+    [weights],
   );
-  const unverifiedWeights = weights.filter(
-    (weight) => weight.verification === "unverified",
+  const ports = useMemo(
+    () => [
+      ...summary.inputs.map((value) => ({
+        id: "in:" + value.name,
+        value,
+        input: true,
+      })),
+      ...summary.outputs.map((value) => ({
+        id: "out:" + value.name,
+        value,
+        input: false,
+      })),
+    ],
+    [summary.inputs, summary.outputs],
   );
-  const portCount = summary.inputs.length + summary.outputs.length;
   // 别在这里判断「什么算算子」：`kind` 是后端给的，这里只按它分组。
-  const groups = [
-    { tone: "added", nodes: added },
-    { tone: "removed", nodes: removed },
-  ] as const;
+  const groups = useMemo(
+    () =>
+      (
+        [
+          { tone: "added", nodes: added },
+          { tone: "removed", nodes: removed },
+        ] as const
+      ).map(({ tone, nodes }) => ({
+        tone,
+        operators: nodes.filter((n) => n.kind === "operator"),
+        values: nodes.filter((n) => n.kind !== "operator"),
+      })),
+    [added, removed],
+  );
   return (
     <div className={cn("flex h-full min-h-0 flex-col", className)}>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -159,6 +188,7 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
           <DetailGroup title={diff.weights} count={verifiedWeights.length}>
             <WeightDiffList
               weights={verifiedWeights}
+              label={diff.weights}
               selectedId={expandedWeightId}
               onSelect={onSelectWeight}
               onSelectConsumer={onSelectConsumer}
@@ -173,6 +203,7 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
           >
             <WeightDiffList
               weights={unverifiedWeights}
+              label={diff.unverifiedWeights}
               selectedId={expandedWeightId}
               onSelect={onSelectWeight}
               onSelectConsumer={onSelectConsumer}
@@ -182,37 +213,34 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
 
         {summary.meta_notes.length > 0 && (
           <DetailGroup title={diff.metadata} count={summary.meta_notes.length}>
-            <ul className="space-y-1">
-              {summary.meta_notes.map((note, index) => (
-                <li
-                  key={index}
-                  className="break-words text-xs text-muted-foreground"
-                >
+            <PagedList
+              label={diff.metadata}
+              items={summary.meta_notes}
+              rowKey={(note) => JSON.stringify([note.kind, note.name])}
+              className="space-y-1"
+              render={(note) => (
+                <p className="break-words text-xs text-muted-foreground">
                   {formatMetaNote(note, diff)}
-                </li>
-              ))}
-            </ul>
+                </p>
+              )}
+            />
           </DetailGroup>
         )}
 
-        {(summary.inputs.length > 0 || summary.outputs.length > 0) && (
-          <DetailGroup title={diff.graphPorts} count={portCount}>
-            <ul className="space-y-1.5">
-              {summary.inputs.map((port) => (
+        {ports.length > 0 && (
+          <DetailGroup title={diff.graphPorts} count={ports.length}>
+            <PagedList
+              label={diff.graphPorts}
+              items={ports}
+              rowKey={(port) => port.id}
+              className="space-y-1.5"
+              render={({ value, input }) => (
                 <PortLine
-                  key={`in:${port.name}`}
-                  port={port}
-                  kind={diff.graphInput}
+                  port={value}
+                  kind={input ? diff.graphInput : diff.graphOutput}
                 />
-              ))}
-              {summary.outputs.map((port) => (
-                <PortLine
-                  key={`out:${port.name}`}
-                  port={port}
-                  kind={diff.graphOutput}
-                />
-              ))}
-            </ul>
+              )}
+            />
           </DetailGroup>
         )}
 
@@ -222,25 +250,27 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
               {diff.noNodeChanges}
             </p>
           ) : (
-            <ul className="space-y-1">
-              {changes.map((change) => (
-                <li key={change.id}>
-                  <ChangeLine
-                    change={change}
-                    selected={selectedId === change.id}
-                    onSelect={onSelectChange}
-                  />
-                </li>
-              ))}
-            </ul>
+            <PagedList
+              label={diff.nodeChanges}
+              items={changes}
+              rowKey={(change) => change.id}
+              className="space-y-1"
+              render={(change) => (
+                <ChangeLine
+                  change={change}
+                  selected={selectedId === change.id}
+                  onSelect={onSelectChange}
+                />
+              )}
+            />
           )}
         </DetailGroup>
 
-        {groups.map(({ tone, nodes }) => (
+        {groups.map(({ tone, operators, values }) => (
           <Fragment key={tone}>
             <SideNodeSection
               title={tone === "added" ? diff.addedNodes : diff.removedNodes}
-              nodes={nodes.filter((n) => n.kind === "operator")}
+              nodes={operators}
               tone={tone}
               selectedId={selectedId}
               onSelect={onSelectChange}
@@ -248,7 +278,7 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
             <SideNodeSection
               title={tone === "added" ? diff.addedValues : diff.removedValues}
               subtitle={diff.valueTypes}
-              nodes={nodes.filter((n) => n.kind !== "operator")}
+              nodes={values}
               tone={tone}
               selectedId={selectedId}
               onSelect={onSelectChange}
@@ -297,23 +327,25 @@ function weightStatusLabel(
 /** The calculation graph stays readable; parameter changes live here instead. */
 function WeightDiffList(props: {
   weights: WeightDiffView[];
+  label: string;
   selectedId?: string | null;
   onSelect?: (id: string) => void;
   onSelectConsumer?: (id: string) => void;
 }): JSX.Element {
   const { diff } = useMessages();
-  const { weights, selectedId, onSelect, onSelectConsumer } = props;
+  const { weights, label, selectedId, onSelect, onSelectConsumer } = props;
   return (
-    <ul className="space-y-1">
-      {weights.map((weight) => {
+    <PagedList
+      label={label}
+      items={weights}
+      rowKey={(weight) => weight.id}
+      className="space-y-1"
+      render={(weight) => {
         const shape = weightShape(weight.left) || weightShape(weight.right);
         const statusLabel = weightStatusLabel(weight, diff);
         const expanded = selectedId === weight.id;
         return (
-          <li
-            key={weight.id}
-            className="overflow-hidden rounded-md border border-border/70"
-          >
+          <div className="overflow-hidden rounded-md border border-border/70">
             <button
               type="button"
               className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -358,23 +390,26 @@ function WeightDiffList(props: {
                     <p className="mb-1 text-muted-foreground">
                       {diff.consumers}
                     </p>
-                    <div className="flex flex-wrap gap-1">
-                      {weight.consumers.map((consumer) => (
+                    <PagedList
+                      label={diff.consumers}
+                      items={weight.consumers}
+                      rowKey={(consumer) => consumer.node_id}
+                      className="flex flex-wrap gap-1"
+                      render={(consumer) => (
                         <ConsumerButton
-                          key={consumer.node_id}
                           consumer={consumer}
                           onSelect={onSelectConsumer}
                         />
-                      ))}
-                    </div>
+                      )}
+                    />
                   </div>
                 )}
               </div>
             )}
-          </li>
+          </div>
         );
-      })}
-    </ul>
+      }}
+    />
   );
 }
 
@@ -479,27 +514,29 @@ function SideNodeSection(props: {
   if (!nodes.length) return null;
   return (
     <DetailGroup title={title} subtitle={subtitle} count={nodes.length}>
-      <ul className="space-y-0.5">
-        {nodes.map((node) => (
-          <li key={node.id}>
-            <button
-              type="button"
-              aria-current={props.selectedId === node.id}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                tone === "added"
-                  ? "aria-[current=true]:bg-success-subtle"
-                  : "aria-[current=true]:bg-danger-subtle",
-              )}
-              onClick={() => onSelect?.(node.id)}
-              title={diff.locateNode(node.label)}
-            >
-              <DiffMark tone={tone} />
-              <span className="truncate">{node.label}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <PagedList
+        label={title}
+        items={nodes}
+        rowKey={(node) => node.id}
+        className="space-y-0.5"
+        render={(node) => (
+          <button
+            type="button"
+            aria-current={props.selectedId === node.id}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left font-mono text-xs transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              tone === "added"
+                ? "aria-[current=true]:bg-success-subtle"
+                : "aria-[current=true]:bg-danger-subtle",
+            )}
+            onClick={() => onSelect?.(node.id)}
+            title={diff.locateNode(node.label)}
+          >
+            <DiffMark tone={tone} />
+            <span className="truncate">{node.label}</span>
+          </button>
+        )}
+      />
     </DetailGroup>
   );
 }
@@ -508,7 +545,7 @@ function PortLine(props: { port: PortChangeView; kind: string }): JSX.Element {
   const { diff } = useMessages();
   const { port, kind } = props;
   return (
-    <li className="text-xs">
+    <div className="text-xs">
       <p className="break-all">
         <span className="mr-1.5 text-muted-foreground">{kind}</span>
         <span className="font-mono text-foreground">{port.name}</span>
@@ -519,7 +556,7 @@ function PortLine(props: { port: PortChangeView; kind: string }): JSX.Element {
         </p>
       )}
       {port.source && <SourceLine label={diff.portSource} {...port.source} />}
-    </li>
+    </div>
   );
 }
 

@@ -167,7 +167,7 @@ pub struct MetaPair {
 
 /// 一个节点，前端直接画。
 #[derive(Debug, Clone, Serialize)]
-pub struct RenderNode {
+pub struct RenderNode<D = NodeDetail> {
     /// 稳定 ID：`n{index}` 算子 / `in:{name}` 图输入 / `out:{name}` 图输出 /
     /// `w:{name}` initializer。
     ///
@@ -194,8 +194,23 @@ pub struct RenderNode {
     pub status: DiffStatus,
     /// 角色。
     pub kind: NodeKind,
-    /// 完整详情。
-    pub detail: NodeDetail,
+    /// 首屏只发送搜索和剖析所需的字段；完整视图仍可用于离线分析。
+    pub detail: D,
+}
+
+/// The source of a visible card in its own model, independent of shared diff IDs.
+#[derive(Debug, Clone, Copy)]
+pub enum NodeLocation {
+    Operator(loom_ir::NodeId),
+    Value(loom_ir::ValueId, NodeKind),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeSummary {
+    pub name: String,
+    pub op_type: String,
+    #[serde(skip)]
+    pub location: NodeLocation,
 }
 
 /// 一条有向边。
@@ -313,13 +328,13 @@ pub struct IssueView {
 
 /// 一整张图的视图（单模型页）。
 #[derive(Debug, Clone, Serialize)]
-pub struct GraphView {
+pub struct GraphView<D = NodeDetail> {
     /// 模型元信息。
     pub meta: ModelMeta,
     /// 图元信息。
     pub graph: GraphInfo,
     /// 节点（含伪节点）。
-    pub nodes: Vec<RenderNode>,
+    pub nodes: Vec<RenderNode<D>>,
     /// 边。
     pub edges: Vec<RenderEdge>,
     /// 图输入。
@@ -499,11 +514,11 @@ pub enum MetaNoteKind {
 
 /// 双模型对比的完整视图。
 #[derive(Debug, Clone, Serialize)]
-pub struct DiffView {
+pub struct DiffView<D = NodeDetail> {
     /// 左侧图的视图（已带 diff 状态）。
-    pub left: GraphView,
+    pub left: GraphView<D>,
     /// 右侧图的视图（已带 diff 状态）。
-    pub right: GraphView,
+    pub right: GraphView<D>,
     /// 统计。
     pub summary: DiffSummary,
     /// 变化节点的详情（只含 changed 的配对；same 不进这里）。

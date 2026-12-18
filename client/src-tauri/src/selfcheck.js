@@ -74,6 +74,8 @@
     },
     ipcNodeCount: null,
     ipcError: null,
+    ipcViewBytes: null,
+    ipcDetailOk: null,
     renderedSvgCount: 0,
     renderedNodeCount: 0,
     renderedEdgeCount: 0,
@@ -160,6 +162,12 @@
         const view = await window.__TAURI_INTERNALS__.invoke("open_model", { path: modelPath });
         report.ipcNodeCount = view?.nodes?.length ?? null;
         report.ipcError = view && view.nodes ? null : "no nodes field";
+        report.ipcViewBytes = new TextEncoder().encode(JSON.stringify(view)).byteLength;
+        const node = view?.nodes?.find((node) => node.kind === "operator");
+        if (node) {
+          const detail = await window.__TAURI_INTERNALS__.invoke("node_detail", { session: view.session, side: "left", id: node.id });
+          report.ipcDetailOk = detail?.name === node.detail.name && detail?.op_type === node.detail.op_type && Array.isArray(detail?.inputs);
+        }
       } catch (error) {
         report.ipcError = String(error && error.message ? error.message : error);
       }
@@ -500,8 +508,14 @@
     if (leftModel && rightModel) {
       try {
         if (typeof window.__loomSelfCheckDiff === "function") {
+          const start = performance.now();
           await window.__loomSelfCheckDiff(leftModel, rightModel);
-          await new Promise((resolve) => setTimeout(resolve, 3000));
+          report.diffIpcMs = performance.now() - start;
+          while (performance.now() - start < 30000 && document.querySelectorAll('.netron-graph[data-graph-ready="true"]').length < 2) {
+            await nextFrame();
+          }
+          if (document.querySelectorAll('.netron-graph[data-graph-ready="true"]').length !== 2) throw new Error("diff graphs did not become ready");
+          report.diffVisibleMs = performance.now() - start;
           const hosts = Array.from(document.querySelectorAll(".netron-graph"));
           report.diffPaneCount = hosts.length;
           // 视口是「滚动偏移 + canvas CSS 尺寸」，所以"两侧视图一致"的判据是

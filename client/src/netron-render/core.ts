@@ -33,6 +33,7 @@ import type { Messages } from "@/lib/messages/zh";
 import { Edge, Graph, Node } from "./netron/grapher.js";
 import { layout as dagreLayout } from "./netron/dagre.js";
 import { timeSpan } from "./perf";
+import { runDagre, WORKER_LAYOUT_THRESHOLD } from "./layoutWorker";
 import type { EdgeRoutes, LayoutMap, NodeBox, PerformanceMark, Point, RenderEdge, RenderNode } from "./types";
 
 // Base Netron appearance first, then the diff/interaction layer. Imported here
@@ -718,6 +719,7 @@ export function createHandle(
 
   /** Bounding box of the drawn content in graph coordinates, or `null` if empty. */
   const contentBox = (): NodeBox | null => {
+    if (measuredContent) return measuredContent;
     const box = origin.getBBox();
     if (!box || (box.width === 0 && box.height === 0)) return null;
     return { x: box.x, y: box.y, width: box.width, height: box.height };
@@ -762,7 +764,7 @@ export function createHandle(
       host.removeEventListener("scroll", scheduleViewportChange);
       // grapher registers no global listeners (verified upstream), so dropping
       // the subtree is complete teardown.
-      host.replaceChildren();
+      canvas.remove();
     },
 
     setHighlight(ids: Set<string>, cls: string): void {
@@ -965,8 +967,10 @@ export async function buildAndMeasure(
   handle: GraphHandle,
   host: HTMLElement,
   prefix: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   await enqueue(host, async () => {
+    if (signal?.aborted) throw signal.reason;
     const { graph, svg, origin } = handle;
     // Phase timings: a 1400-node model spends its seconds in different places
     // than a 3-node one, and only measurement tells us which. See `perf.ts`.
@@ -985,6 +989,7 @@ export async function buildAndMeasure(
     );
     // Wait for fonts + paint before touching getBBox().
     await timeSpan("fonts", waitForPaint);
+    if (signal?.aborted) throw signal.reason;
     await timeSpan(
       "measure",
       () => graph.measure(),
@@ -1028,18 +1033,39 @@ export function layoutUnion(
   rightEdges: RenderEdge[],
   sizes: Record<string, { width: number; height: number }>,
 ): UnionLayout {
+  const { nodes, edges } = unionInput(leftNodes, rightNodes, leftEdges, rightEdges, sizes);
+  if (nodes.length) dagreLayout(nodes, edges, unionSpacing(nodes.length), {});
+  return unionOutput(nodes, edges);
+}
+
+export async function layoutUnionInWorker(
+  leftNodes: RenderNode[], rightNodes: RenderNode[], leftEdges: RenderEdge[], rightEdges: RenderEdge[],
+  sizes: Record<string, { width: number; height: number }>, signal: AbortSignal,
+): Promise<UnionLayout> {
+  const { nodes, edges } = unionInput(leftNodes, rightNodes, leftEdges, rightEdges, sizes);
+  if (!nodes.length) return { coords: {}, routes: {} };
+  const result = await runDagre({ nodes, edges, layout: unionSpacing(nodes.length), state: {} }, signal);
+  return unionOutput(result.nodes as DagreNode[], result.edges as DagreEdge[]);
+}
+
+function unionSpacing(nodeCount: number) {
+  return nodeCount > 3000 ? { ...LAYOUT_SPACING, ranker: "longest-path" } : { ...LAYOUT_SPACING };
+}
+
+type DagreNode = { v: string; width: number; height: number; x: number; y: number };
+type DagreEdge = { v: string; w: string; points?: Point[] };
+
+function unionInput(leftNodes: RenderNode[], rightNodes: RenderNode[], leftEdges: RenderEdge[], rightEdges: RenderEdge[], sizes: Record<string, { width: number; height: number }>) {
   // `dagre.layout()` mutates these in place, adding centre coordinates x/y.
-  type DagreNode = { v: string; width: number; height: number; x: number; y: number };
   const unionNodes = new Map<string, DagreNode>();
 
-  // measureNodeSizes has already merged both sides using the larger dimensions.
+  // The caller takes the larger dimensions from the two measured canvases.
   for (const { id } of [...leftNodes, ...rightNodes]) {
     if (unionNodes.has(id)) continue;
     const { width = 0, height = 0 } = sizes[id] ?? {};
     unionNodes.set(id, { v: id, width, height, x: 0, y: 0 });
   }
 
-  type DagreEdge = { v: string; w: string; points?: Point[] };
   // A shared directed edge has one route. Its diff status stays with each
   // side's own render edge.
   const unionEdges = new Map<string, DagreEdge>();
@@ -1053,11 +1079,12 @@ export function layoutUnion(
   }
 
   const nodes = [...unionNodes.values()];
-  if (nodes.length === 0) return { coords: {}, routes: {} };
   const edges = [...unionEdges.values()];
 
-  dagreLayout(nodes, edges, LAYOUT_SPACING, {});
+  return { nodes, edges };
+}
 
+function unionOutput(nodes: DagreNode[], edges: DagreEdge[]): UnionLayout {
   const result: LayoutMap = {};
   const routes: EdgeRoutes = {};
   for (const node of nodes) {
@@ -1248,73 +1275,7 @@ export async function applyPresetLayout(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Headless measurement
-// ---------------------------------------------------------------------------
-
-/**
- * Measure every node's rendered size without keeping the DOM around.
- *
- * Uses a throwaway host that is attached to the document but parked off-screen
- * (`position:absolute; left:-99999px`) — `display:none` and detached nodes make
- * `getBBox()` return a bogus 14x8 that silently corrupts the layout. The host is
- * removed afterwards.
- *
- * Duplicate ids across `specs.nodes` (the left/right sides of a diff) are
- * measured separately and reduced with `Math.max`, so callers can pass
- * `[...leftNodes, ...rightNodes]` directly to get union sizes.
- *
- * Keyed by `RenderNode.id`; the result is what `layoutUnion()` expects.
- */
-export async function measureNodeSizes(specs: {
-  nodes: RenderNode[];
-  edges: RenderEdge[];
-  showAttributes?: boolean;
-}): Promise<Record<string, { width: number; height: number }>> {
-  const result: Record<string, { width: number; height: number }> = {};
-  const list = specs.nodes;
-  if (list.length === 0) return result;
-
-  const doc = document;
-  const host = doc.createElement("div");
-  // Rendered but out of the way: getBBox() needs layout, not visibility.
-  host.setAttribute("aria-hidden", "true");
-  host.style.position = "absolute";
-  host.style.left = "-99999px";
-  host.style.top = "0";
-  host.style.width = "4000px";
-  host.style.height = "4000px";
-  host.style.overflow = "hidden";
-  host.style.pointerEvents = "none";
-  doc.body.appendChild(host);
-
-  // Unique internal ids: the same spec id may appear on both diff sides with
-  // different labels/sizes, and `Graph` keys nodes by name.
-  const internalIds = list.map((_, index) => `m${index}`);
-  const nodes: RenderNode[] = list.map((spec, index) => ({ ...spec, id: internalIds[index] }));
-
-  const { graph, nodeMap } = createGraph(
-    { nodes, edges: [] },
-    { showAttributes: specs.showAttributes },
-  );
-  const handle = createHandle(graph, nodeMap, host);
-  try {
-    await buildAndMeasure(handle, host, nextGraphPrefix());
-    list.forEach((spec, index) => {
-      const node = nodeMap.get(internalIds[index]);
-      const width = node?.width ?? 0;
-      const height = node?.height ?? 0;
-      const previous = result[spec.id];
-      if (previous) {
-        previous.width = Math.max(previous.width, width);
-        previous.height = Math.max(previous.height, height);
-      } else {
-        result[spec.id] = { width, height };
-      }
-    });
-  } finally {
-    handle.destroy();
-    host.remove();
-  }
-  return result;
+/** Keep Netron's single-graph ordering; only move its Dagre calculation off-thread. */
+export function layoutSingle(graph: Graph, signal: AbortSignal) {
+  return graph.layout(graph.nodes.size >= WORKER_LAYOUT_THRESHOLD ? { request: (input: Parameters<typeof runDagre>[0]) => runDagre(input, signal) } : undefined);
 }

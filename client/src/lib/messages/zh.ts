@@ -75,6 +75,9 @@ export const zh = {
     viewModel: "查看模型",
     profiling: "性能剖析",
     sharedLayout: "正在计算共享布局…",
+    retryLayout: "重试布局",
+    drawing: "正在绘制计算图…",
+    layoutFailed: "无法绘制计算图",
     resizePanes: "调整分栏宽度",
     minimapLabel: "图缩略图",
     minimap: "缩略图",
@@ -194,6 +197,8 @@ export const zh = {
     move: "移动时间窗口",
   },
   diff: {
+    pageRange: (start: number, end: number, count: number) =>
+      `第 ${start}–${end} 项，共 ${count} 项`,
     anchor: "图输入/输出同名配对",
     exact: "输入子树完全同构",
     local: "算子与属性相同、拓扑变化",
@@ -290,6 +295,8 @@ export const zh = {
     valuePreview: (shown: number, total: number) =>
       `展示前 ${shown} 项，共 ${total} 项`,
     reading: "读取中…",
+    retry: "重试",
+    detailFailed: "无法读取节点详情",
     showMore: "查看更多",
     readFailed: "读取失败，请重新打开模型",
     externalValues: (file: string) =>

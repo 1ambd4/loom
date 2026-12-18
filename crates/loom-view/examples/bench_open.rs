@@ -38,4 +38,15 @@ fn main() {
         "TOTAL         {:>8.1} ms",
         t0.elapsed().as_secs_f64() * 1000.0
     );
+
+    let t = std::time::Instant::now();
+    let summary = loom_view::build_graph_summary(&model, &graph).unwrap();
+    let build_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = std::time::Instant::now();
+    let compact = serde_json::to_vec(&summary).unwrap();
+    println!(
+        "desktop view  {build_ms:>8.1} ms build + {:.1} ms serialize ({} bytes json)",
+        t.elapsed().as_secs_f64() * 1000.0,
+        compact.len()
+    );
 }

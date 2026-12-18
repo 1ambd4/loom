@@ -34,24 +34,30 @@ export function NodeSearch({
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const term = query.trim().toLowerCase();
+  const candidates = useMemo(() => {
+    if (!open) return [];
+    const leftNames = new Map<string, string>();
+    const result = left.nodes.map((node) => {
+      leftNames.set(node.id, node.detail.name);
+      return { node, name: node.detail.name.toLowerCase() };
+    });
+    for (const node of right?.nodes ?? []) {
+      if (leftNames.get(node.id) !== node.detail.name) {
+        result.push({ node, name: node.detail.name.toLowerCase() });
+      }
+    }
+    return result;
+  }, [left, right, open]);
   const matches = useMemo(() => {
-    if (!term || !open) return [];
+    if (!term) return [];
     const exact: RenderNode[] = [];
     const partial: RenderNode[] = [];
-    function match(node: RenderNode) {
-      const name = node.detail.name.toLowerCase();
+    for (const { node, name } of candidates) {
       if (name === term) exact.push(node);
       else if (name.includes(term)) partial.push(node);
     }
-    left.nodes.forEach(match);
-    if (right) {
-      const names = new Map(left.nodes.map((n) => [n.id, n.detail.name]));
-      for (const node of right.nodes) {
-        if (names.get(node.id) !== node.detail.name) match(node);
-      }
-    }
     return exact.concat(partial);
-  }, [left, right, term, open]);
+  }, [candidates, term]);
 
   useEffect(() => {
     current.current?.scrollIntoView?.({ block: "nearest" });

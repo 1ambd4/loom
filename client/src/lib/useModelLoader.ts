@@ -2,7 +2,7 @@ import { useMessages } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { diffModels, openModel } from "@/lib/api";
+import { diffModels, openModel, type ModelResponse } from "@/lib/api";
 import { classifyModelDrop, type ModelDropError } from "@/lib/modelDrop";
 import { isTauriRuntime } from "@/lib/platform";
 import type { DiffView, GraphView } from "@/types/loom";
@@ -12,8 +12,21 @@ type Mode = "single" | "diff";
 export type ModelLoad =
   | { mode: Mode; status: "idle" | "loading" }
   | { mode: Mode; status: "error"; error: unknown }
-  | { mode: "single"; status: "ready"; request: number; data: GraphView }
-  | { mode: "diff"; status: "ready"; request: number; data: DiffView };
+  | {
+      mode: "single";
+      status: "ready";
+      request: number;
+      data: ModelResponse<GraphView>;
+    }
+  | {
+      mode: "diff";
+      status: "ready";
+      request: number;
+      data: ModelResponse<DiffView>;
+    };
+
+// Monotonic across renderer remounts, while the native workspace can outlive them.
+let loadSequence = Date.now() * 1000;
 
 export interface ModelDropState {
   active: boolean;
@@ -47,7 +60,8 @@ export function useModelLoader() {
   // 自检可以直接传入路径。若两次加载重叠，只有最后一次可以更新界面。
   const open = useCallback(
     async (mode: Mode, path?: string, otherPath?: string) => {
-      const request = ++latest.current;
+      const request = ++loadSequence;
+      latest.current = request;
       const commit = (state: ModelLoad) => {
         if (request === latest.current) setLoad(state);
       };
@@ -62,7 +76,7 @@ export function useModelLoader() {
             mode,
             request,
             status: "ready",
-            data: await openModel(left),
+            data: await openModel(left, request),
           });
           return;
         }
@@ -74,7 +88,7 @@ export function useModelLoader() {
           mode,
           request,
           status: "ready",
-          data: await diffModels(left, right),
+          data: await diffModels(left, right, request),
         });
       } catch (error) {
         commit({ mode, status: "error", error });

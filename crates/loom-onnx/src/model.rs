@@ -10,13 +10,12 @@
 //!   只要模型**没被编辑**，回写就必须用这些原始字节，否则"打开再保存"会改动用户文件。
 //! - **解码后的 message**：所有查询、结构遍历、diff 都在它上面做，避免反复解析。
 //!
-//! 代价是内存里同时有一份原始字节和一份解析结果。对 100MB 模型来说是可接受的
-//! （原始字节 100MB + 解析结果约 2~3 倍），远小于"把 initializer 全展开成 JSON"
-//! 那种做法。
+//! 原始字节与解码结果仍同时保留。以 Bytes 解码时，Protobuf 的 bytes 字段
+//! （包括 raw_data 权重）可以引用原始缓冲区；typed_data 等字段仍需解码和分配。
 
 use std::path::{Path, PathBuf};
 
-use prost::Message as _;
+use prost::{bytes::Bytes, Message as _};
 use prost_reflect::{DynamicMessage, MessageDescriptor};
 use serde::Serialize;
 
@@ -49,7 +48,7 @@ pub enum ModelOrigin {
 pub struct Model {
     origin: ModelOrigin,
     /// 磁盘上的原始字节。**只读**，用于未修改时的保真回写。
-    raw: Vec<u8>,
+    raw: Bytes,
     /// 解码后的 `onnx.ModelProto`。
     proto: DynamicMessage,
     /// `proto` 是否被修改过。决定 [`Model::serialize`] 走哪条路径。
@@ -87,7 +86,9 @@ impl Model {
 
     /// 从内存字节加载。字节所有权转移给 `Model`，不复制。
     pub fn from_bytes(raw: Vec<u8>) -> Result<Self> {
-        let proto = decode_model(&raw)?;
+        // Decode from an owned buffer so prost can share length-delimited byte fields.
+        let raw = Bytes::from(raw);
+        let proto = decode_model(raw.clone())?;
         Ok(Self {
             origin: ModelOrigin::Memory {
                 size: raw.len() as u64,
@@ -123,7 +124,7 @@ impl Model {
         if self.dirty {
             self.proto.encode_to_vec()
         } else {
-            self.raw.clone()
+            self.raw.to_vec()
         }
     }
 
@@ -240,7 +241,7 @@ impl Model {
 }
 
 /// 解码原始字节为 `onnx.ModelProto`。
-fn decode_model(raw: &[u8]) -> Result<DynamicMessage> {
+fn decode_model(raw: Bytes) -> Result<DynamicMessage> {
     let descriptor = descriptor::model_descriptor();
     DynamicMessage::decode(descriptor, raw).map_err(|error| Error::Decode(error.to_string()))
 }

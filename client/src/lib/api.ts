@@ -17,6 +17,7 @@ import type {
   BuildInfo,
   DiffView,
   GraphView,
+  NodeDetail,
   ProfileTrace,
 } from "@/types/loom";
 
@@ -122,12 +123,30 @@ async function command<T>(
   }
 }
 
-export function openModel(path: string): Promise<GraphView> {
-  return command("open_model", { path });
+export type ModelResponse<T> = T & { session: number };
+
+export interface ModelRef {
+  session: number;
+  side: "left" | "right";
 }
 
-export function diffModels(left: string, right: string): Promise<DiffView> {
-  return command("diff_models", { left, right });
+export function openModel(
+  path: string,
+  request: number,
+): Promise<ModelResponse<GraphView>> {
+  return command("open_model", { path, request });
+}
+
+export function diffModels(
+  left: string,
+  right: string,
+  request: number,
+): Promise<ModelResponse<DiffView>> {
+  return command("diff_models", { left, right, request });
+}
+
+export function nodeDetail(model: ModelRef, id: string): Promise<NodeDetail> {
+  return command("node_detail", { ...model, id });
 }
 
 export function readProfile(path: string): Promise<ProfileTrace> {
@@ -151,9 +170,9 @@ export function installAppUpdate(): Promise<boolean> {
 }
 
 export function tensorPreview(
-  path: string,
+  model: ModelRef,
   name: string,
   location: [number, number, number] | null,
 ): Promise<string[] | null> {
-  return command("tensor_preview", { path, name, location });
+  return command("tensor_preview", { ...model, name, location });
 }

@@ -40,6 +40,10 @@ pub struct SelfCheckReport {
     pub ipc_node_count: Option<usize>,
     /// 真实 IPC 失败时的错误文本。
     pub ipc_error: Option<String>,
+    pub ipc_view_bytes: Option<usize>,
+    pub ipc_detail_ok: Option<bool>,
+    pub diff_ipc_ms: Option<f64>,
+    pub diff_visible_ms: Option<f64>,
     /// 完整 UI 链路渲染出的 SVG 数。
     pub rendered_svg_count: usize,
     /// 完整 UI 链路渲染出的节点数（.node 元素）。

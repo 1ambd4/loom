@@ -7,13 +7,14 @@ import {
   forwardRef,
 } from "react";
 
-import { buildAndMeasure, applyPresetLayout, createGraph, createHandle, localizeDiffTooltips, markDifferences, markPerformance, nextGraphPrefix } from "./core";
+import { buildAndMeasure, applyPresetLayout, createGraph, createHandle, layoutSingle, localizeDiffTooltips, markDifferences, markPerformance, nextGraphPrefix } from "./core";
 import type { GraphHandle } from "./core";
+import type { SharedLayoutCoordinator, NodeSizes } from "./sharedLayout";
 import type { ViewportSync } from "./viewportSync";
 import { attachInteraction } from "./interaction";
 import { GraphMinimap } from "./GraphMinimap";
 import { publishSpans, resetSpans, timeSpan } from "./perf";
-import type { EdgeRoutes, LayoutMap, NodeBox, PerformanceMark, RenderEdge, RenderNode } from "./types";
+import type { NodeBox, PerformanceMark, RenderEdge, RenderNode } from "./types";
 
 // The stylesheets are imported by `core.ts`, which measures text with them —
 // importing them here too would be redundant (same module graph) but harmless.
@@ -21,40 +22,11 @@ import type { EdgeRoutes, LayoutMap, NodeBox, PerformanceMark, RenderEdge, Rende
 export interface NetronGraphProps {
   nodes: RenderNode[];
   edges: RenderEdge[];
-  /**
-   * Shared layout, as returned by `layoutUnion()` (or any `{ id: {x, y} }` map,
-   * node centres). When provided the graph is positioned from these coordinates
-   * instead of running dagre, so two graphs given the same map line up exactly.
-   */
-  coords?: LayoutMap;
-  /** Complete shared edge routes; paired with `coords` for a diff layout. */
-  routes?: EdgeRoutes;
-  /**
-   * Graph-space box to open on, instead of fitting the whole graph.
-   *
-   * Two callers:
-   * - the single-model view passes nothing and gets `prepare()`, i.e. the graph's
-   *   front rank at a readable scale (what Netron does on open);
-   * - the diff view passes either a shared input box (readable opening view) or,
-   *   for input-less graphs, the union's front-rank box. Both panes frame the
-   *   same box even though each holds different nodes.
-   *
-   * Without this the initial view is a whole-graph fit, which on a 1400-node model
-   * is ~0.05 scale: an unreadable grey smear, centred on the middle of the graph.
-   */
-  openBox?: NodeBox;
-  /** Shared opening node box; takes priority over `openBox` without losing the full canvas. */
-  openingBox?: NodeBox;
-  /**
-   * Graph-space box the canvas must cover, when it is wider than this pane's own
-   * graph.
-   *
-   * The diff view passes the *union* box here: each pane only holds its own side,
-   * so measuring its own bbox would give the two panes different canvas sizes and
-   * therefore different scroll offsets for the same `openBox` — they would open
-   * misaligned. Sharing the content box is what makes the scroll viewport line up.
-   */
-  contentBox?: NodeBox;
+  /** Coordinates derived once from the two actual SVG canvases. */
+  sharedLayout?: SharedLayoutCoordinator;
+  side?: "left" | "right";
+  onReady?: () => void;
+  onError?: (error: unknown) => void;
   viewportSync?: ViewportSync;
   selectedId?: string | null;
   /** 当前范围的节点成本。独立于 nodes，调整范围或选中项时不重建图。 */
@@ -95,14 +67,15 @@ export interface NetronGraphHandle {
  * destroyed imperatively by grapher. Nothing inside is ever reconciled by React,
  * which is what keeps StrictMode's double-mount harmless.
  *
- * The graph is rebuilt wholesale whenever `nodes`, `edges` or `coords` changes
- * identity — grapher has no patch API, and a full rebuild of typical models costs
- * tens of milliseconds. Pass memoised arrays to avoid gratuitous rebuilds.
+ * The graph is rebuilt when its nodes, edges or shared layout change.
+ * Pass memoised arrays to avoid gratuitous rebuilds.
  */
 export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
   function NetronGraph(props, ref): JSX.Element {
-  const { nodes, edges, coords, routes, openBox, openingBox, contentBox, viewportSync, className, showAttributes = false, showMinimap = true } = props;
-  const { diff } = useMessages();
+  const { nodes, edges, sharedLayout, side, viewportSync, className, showAttributes = false, showMinimap = true } = props;
+  const { diff, graph: copy } = useMessages();
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [attempt, setAttempt] = useState(0);
   const diffRef = useRef(diff);
   diffRef.current = diff;
   const hostRef = useRef<HTMLDivElement>(null);
@@ -137,6 +110,8 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
   const perfMarksRef = useRef(props.perfMarks);
   const onNodeClickRef = useRef(props.onNodeClick);
   const onBackgroundClickRef = useRef(props.onBackgroundClick);
+  const callbacks = useRef(props);
+  callbacks.current = props;
   onNodeClickRef.current = props.onNodeClick;
   onBackgroundClickRef.current = props.onBackgroundClick;
   perfMarksRef.current = props.perfMarks;
@@ -148,7 +123,13 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
     // `alive` guards every await: React 18 StrictMode mounts, unmounts and
     // remounts effects in dev, and the first mount's async pipeline keeps
     // running against a detached host after cleanup. Its results must be dropped.
+    const controller = new AbortController();
+    const { signal } = controller;
     let alive = true;
+    let openBox: NodeBox | undefined;
+    let contentBox: NodeBox | undefined;
+    let prepareFrame = 0;
+    setStatus("loading");
     let disconnect: (() => void) | undefined;
     // Diagnostic: how many times this component's effect has run. A single
     // `<NetronGraph>` mount that renders the whole pipeline twice means something
@@ -160,7 +141,6 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
       host.classList.toggle("perf-hide-labels", scale < 0.55);
       props.onScale?.(scale);
     });
-    if (openingBox) handle.setOpeningBox(openingBox);
     handleRef.current = handle;
     const prefix = nextGraphPrefix();
     // One span list per build: the harness reads the latest render's timings.
@@ -169,17 +149,20 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
     const render = async (): Promise<void> => {
       // Host must be on screen here: `getBBox()` returns a bogus 14x8 for
       // unrendered text, silently collapsing the layout. See `core.ts`.
-      await buildAndMeasure(handle, host, prefix);
+      await buildAndMeasure(handle, host, prefix, signal);
       if (!alive) return;
 
-      if (coords) {
-        await timeSpan("preset-layout", () => applyPresetLayout(handle, coords, routes));
+      if (sharedLayout && side) {
+        const sizes: NodeSizes = Object.create(null);
+        for (const [id, { width, height }] of nodeMap) sizes[id] = { width, height };
+        const layout = await timeSpan("shared-layout", () => sharedLayout.measure(side, sizes));
+        if (!alive) return;
+        openBox = layout.openBox;
+        contentBox = layout.contentBox;
+        if (layout.openingBox) handle.setOpeningBox(layout.openingBox);
+        await timeSpan("preset-layout", () => applyPresetLayout(handle, layout.coords, layout.routes));
       } else {
-        await timeSpan(
-          "layout",
-          () => graph.layout(),
-          () => ({ nodes: graph.nodes.size, edges: graph.edges.size }),
-        );
+        await timeSpan("layout", () => layoutSingle(graph, signal), () => ({ nodes: graph.nodes.size, edges: graph.edges.size }));
       }
       if (!alive) return;
 
@@ -198,7 +181,6 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
       if (selectedIdRef.current) {
         nodeMap.get(selectedIdRef.current)?.element?.classList.add("diff-focused");
       }
-      publishSpans();
 
       // One more frame so the browser has the post-update geometry, then set the
       // opening view. A diff view opens at the same readable scale on a shared
@@ -208,13 +190,13 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
       // Skip when the user already panned/zoomed: the build takes a couple of
       // frames, and snapping the view away from them right after they grabbed
       // it is exactly the "it does not stick" feeling.
-      requestAnimationFrame(() => {
+      prepareFrame = requestAnimationFrame(() => {
         if (!alive) return;
-        if (userAdjustedRef.current && !viewportSync) return;
         // The handle prefers `openingBox` over `openBox`. Single views provide
         // neither and get their own front rank.
         handle.prepare(openBox, null, contentBox);
         ready.current = true;
+        detachInteraction = addInteraction();
         setMinimapHandle(handle);
         if (pendingFocus.current !== null) {
           focusNode(pendingFocus.current);
@@ -223,25 +205,27 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
         disconnect = viewportSync?.connect(handle, (adjusted) => {
           userAdjustedRef.current = adjusted;
         });
+        host.dataset.graphReady = "true";
+        if (!sharedLayout) setStatus("ready");
+        publishSpans();
+        callbacks.current.onReady?.();
       });
     };
 
-    render().catch((error: unknown) => {
-      // Surfacing is preferable to a silently blank panel; the host div still
-      // renders and callers can show an error state around it.
-      console.error("[netron-render]", error);
+    render().catch((reason: unknown) => {
+      if (!alive) return;
+      if (callbacks.current.onError) callbacks.current.onError(reason);
+      else {
+        console.error("[netron-render]", reason);
+        setStatus("error");
+      }
     });
 
-    // Drag to pan, wheel to scroll, Ctrl/⌘+wheel to zoom. Attached immediately
-    // (not after the build) so the pane is interactive during the first paint
-    // too; the handle's viewport API works before a graph is built, it just moves
-    // nothing into view.
-    //
-    // `userAdjustedRef` suppresses the resize re-fit: once the user has panned or
-    // zoomed, dragging the window must not yank the view back to a fit. That
-    // would make the interaction feel like it "does not stick".
+    // Only enable gestures once the canvas has real coordinates. Resizing after
+    // a user has positioned the view must not reset their scroll offset.
     userAdjustedRef.current = false;
-    const detachInteraction = attachInteraction(handle, {
+    let detachInteraction: (() => void) | undefined;
+    const addInteraction = () => attachInteraction(handle, {
       onUserViewportChange: () => {
         userAdjustedRef.current = true;
         viewportSync?.publish(handle, true);
@@ -300,11 +284,14 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
 
     return () => {
       alive = false;
+      controller.abort();
+      delete host.dataset.graphReady;
+      cancelAnimationFrame(prepareFrame);
       cancelAnimationFrame(resizeFrame);
       observer?.disconnect();
       host.removeEventListener("click", handleClick);
       disconnect?.();
-      detachInteraction();
+      detachInteraction?.();
       // Drop the whole SVG subtree. grapher registers no global listeners, so
       // this is complete teardown — confirmed by the report (§7.3).
       handle.destroy();
@@ -313,10 +300,7 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
       ready.current = false;
       drawn.current = false;
     };
-    // `coords` is intentionally part of the key: a new shared layout must
-    // reposition the existing graph, and grapher cannot patch coordinates.
-    // `openBox` is too: it decides the opening transform of both diff panes.
-  }, [nodes, edges, coords, routes, openBox, openingBox, contentBox, viewportSync, showAttributes, props.onScale]);
+  }, [nodes, edges, sharedLayout, side, viewportSync, showAttributes, props.onScale, attempt]);
 
   useEffect(() => {
     const handle = handleRef.current;
@@ -341,19 +325,19 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
     () => {
       const update = (adjusted: boolean, action: (handle: GraphHandle) => void) => {
         const handle = handleRef.current;
-        if (!handle) return;
+        if (!handle || !ready.current) return;
         userAdjustedRef.current = adjusted;
         action(handle);
         viewportSync?.publish(handle, adjusted);
       };
       return {
         focusNode,
-        fit: () => update(false, handle => handle.fit(undefined, contentBox)),
+        fit: () => update(false, handle => handle.fit(undefined, sharedLayout?.layout?.contentBox)),
         zoomBy: (factor) => update(true, handle => handle.zoomBy(factor)),
         resetZoom: () => update(false, handle => handle.resetZoom()),
       };
     },
-    [viewportSync, contentBox],
+    [viewportSync, sharedLayout],
   );
 
   return (
@@ -365,6 +349,15 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
       }
     >
       <div ref={hostRef} className="netron-graph" />
+      {!sharedLayout && status === "loading" && (
+        <div role="status" className="pointer-events-none absolute inset-0 grid place-content-center text-xs text-muted-foreground">{copy.drawing}</div>
+      )}
+      {status === "error" && (
+        <div role="alert" className="absolute inset-0 grid place-content-center gap-2 bg-background p-4 text-center text-sm">
+          <p>{copy.layoutFailed}</p>
+          <button type="button" className="text-primary underline" onClick={() => setAttempt((n) => n + 1)}>{copy.retryLayout}</button>
+        </div>
+      )}
       {showMinimap && minimapHandle && (
         <GraphMinimap
           handle={minimapHandle}
