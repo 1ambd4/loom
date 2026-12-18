@@ -1,16 +1,6 @@
-import type { GraphView } from "@/types/loom";
+import type { GraphView, ProfileTrace, TraceEvent } from "@/types/loom";
 
-/** ORT/Chrome trace timestamps and durations are in microseconds. */
-export interface TraceEvent {
-  id: number;
-  name: string;
-  cat: string;
-  pid: number | string | null;
-  tid: number | string | null;
-  ts: number;
-  dur: number;
-  args: Record<string, unknown>;
-}
+export type { TraceEvent } from "@/types/loom";
 
 export interface ProfileDocument {
   events: TraceEvent[];
@@ -45,70 +35,19 @@ export interface RunProfile {
   providers: string[];
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-function traceId(value: unknown): TraceEvent["pid"] {
-  return typeof value === "number" || typeof value === "string" ? value : null;
-}
-
-type ProfileErrorReason = "invalidJson" | "invalidTrace" | "noTimedEvents";
-
-export class ProfileError extends Error {
-  constructor(readonly reason: ProfileErrorReason) {
-    super(reason);
-  }
-}
-
-export function parseProfile(text: string): ProfileDocument {
-  let root: unknown;
-  try {
-    root = JSON.parse(text.replace(/^\uFEFF/, ""));
-  } catch {
-    throw new ProfileError("invalidJson");
-  }
-  const raw = Array.isArray(root)
-    ? root
-    : isRecord(root) && Array.isArray(root.traceEvents)
-      ? root.traceEvents
-      : null;
-  if (!raw) throw new ProfileError("invalidTrace");
-
+export function organizeProfile(trace: ProfileTrace): ProfileDocument {
   const events: TraceEvent[] = [];
   const runs: TraceEvent[] = [];
   const session: TraceEvent[] = [];
   let start = Infinity;
   let end = -Infinity;
-  for (const [id, item] of raw.entries()) {
-    if (
-      !isRecord(item) ||
-      item.ph !== "X" ||
-      typeof item.name !== "string" ||
-      typeof item.ts !== "number" ||
-      typeof item.dur !== "number" ||
-      !Number.isFinite(item.ts) ||
-      !Number.isFinite(item.dur) ||
-      !Number.isFinite(item.ts + item.dur) ||
-      item.dur < 0
-    )
-      continue;
-    const event: TraceEvent = {
-      id,
-      name: item.name,
-      cat: typeof item.cat === "string" ? item.cat : "",
-      pid: traceId(item.pid),
-      tid: traceId(item.tid),
-      ts: item.ts,
-      dur: item.dur,
-      args: isRecord(item.args) ? item.args : {},
-    };
+  for (const event of trace.events) {
     start = Math.min(start, event.ts);
     end = Math.max(end, event.ts + event.dur);
     if (event.cat === "Session" && event.name === "model_run") runs.push(event);
     else if (event.cat === "Session") session.push(event);
     else events.push(event);
   }
-  if (start === Infinity) throw new ProfileError("noTimedEvents");
   const byStart = (a: TraceEvent, b: TraceEvent) =>
     a.ts - b.ts || b.dur - a.dur || a.id - b.id;
   runs.sort(byStart);
@@ -150,7 +89,7 @@ export function parseProfile(text: string): ProfileDocument {
     session,
     byRun,
     outside,
-    ignored: raw.length - events.length - runs.length - session.length,
+    ignored: trace.ignored,
     start,
     span: end - start,
   };

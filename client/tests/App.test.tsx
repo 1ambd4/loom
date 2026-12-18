@@ -9,11 +9,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "@/App";
-import type { DiffView, GraphView } from "@/types/loom";
+import type { DiffView, GraphView, ProfileTrace, TraceEvent } from "@/types/loom";
 
-// Tauri 的两个入口在 jsdom 里都不存在，必须整体打桩：
-// - `@tauri-apps/api/core` 的 invoke（命令层）
-// - `@tauri-apps/plugin-dialog` 的 open（原生文件对话框）
+// jsdom 没有 Tauri IPC 和原生文件对话框，测试在边界处提供响应。
 const openDialog = vi.fn();
 const openModel = vi.fn();
 const diffModels = vi.fn();
@@ -32,6 +30,16 @@ const onDragDropEvent = vi.fn(
 );
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: () => openDialog() }));
+vi.mock("@tauri-apps/api/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tauri-apps/api/core")>();
+  return {
+    ...actual,
+    invoke: (command: string, args?: Record<string, unknown>) =>
+      command === "read_profile"
+        ? readProfile(args?.path)
+        : actual.invoke(command, args),
+  };
+});
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent }),
 }));
@@ -64,7 +72,6 @@ vi.mock("@/lib/api", async () => {
     ...actual,
     openModel: (path: string) => openModel(path),
     diffModels: (left: string, right: string) => diffModels(left, right),
-    readProfile: (path: string) => readProfile(path),
   };
 });
 
@@ -276,25 +283,27 @@ describe("App", () => {
       .mockResolvedValueOnce("C:\\recordings\\sample.json");
     openModel.mockResolvedValueOnce(model);
     const timed = (
+      id: number,
       name: string,
       cat: string,
       ts: number,
       dur: number,
       args = {},
-    ) => ({ name, cat, ph: "X", pid: 1, tid: 2, ts, dur, args });
-    readProfile.mockResolvedValueOnce(
-      JSON.stringify([
-        timed("relu_0_kernel_time", "Node", 1010, 700, {
+    ): TraceEvent => ({ id, name, cat, pid: 1, tid: 2, ts, dur, args });
+    readProfile.mockResolvedValueOnce({
+      ignored: 1,
+      events: [
+        timed(1, "relu_0_kernel_time", "Node", 1010, 700, {
           op_name: "Relu",
           node_index: "997",
           provider: "CPUExecutionProvider",
         }),
-        timed("model_run", "Session", 1000, 1000),
-        timed("relu_0_kernel_time", "Node", 3010, 300, { op_name: "Relu" }),
-        timed("model_run", "Session", 3000, 600),
-        timed("relu_0_fence_after", "Node", 3710, 20),
-      ]),
-    );
+        timed(2, "model_run", "Session", 1000, 1000),
+        timed(3, "relu_0_kernel_time", "Node", 3010, 300, { op_name: "Relu" }),
+        timed(4, "model_run", "Session", 3000, 600),
+        timed(5, "relu_0_fence_after", "Node", 3710, 20),
+      ],
+    } satisfies ProfileTrace);
     render(<App />);
     fireEvent.click(toolbarButton("打开模型"));
     await screen.findByRole("button", { name: "性能剖析" });
@@ -308,6 +317,7 @@ describe("App", () => {
       "关联 2 / 2 次算子调用 · 1 个图节点。耗时合计可能包含重叠执行。",
     );
     expect(readProfile).toHaveBeenCalledWith("C:\\recordings\\sample.json");
+    expect(screen.getByText("跳过 1 条没有完整耗时的记录。")).toBeVisible();
     await waitFor(() =>
       expect(
         document.querySelector('g[data-node-id="n0"] .perf-mark text'),
@@ -340,6 +350,29 @@ describe("App", () => {
       screen.getByRole("combobox", { name: "推理范围" }),
     ).toHaveDisplayValue("推理 #2 · 600 µs");
     expect(document.querySelector(".netron-graph svg")).toBe(graph);
+  });
+
+  it("显示 Rust 返回的 trace 格式错误", async () => {
+    const model = fakeGraphView("model.onnx");
+    openDialog
+      .mockResolvedValueOnce(model.meta.path)
+      .mockResolvedValueOnce("/tmp/wrong.json");
+    openModel.mockResolvedValueOnce(model);
+    readProfile.mockRejectedValueOnce({
+      kind: "malformed",
+      code: "invalidTrace",
+      message:
+        "expected an array of trace events or an object with a traceEvents array",
+    });
+
+    render(<App />);
+    fireEvent.click(toolbarButton("打开模型"));
+    fireEvent.click(await screen.findByRole("button", { name: "性能剖析" }));
+    fireEvent.click(screen.getByRole("button", { name: "导入 Profile" }));
+
+    expect(
+      await screen.findByText("需要 ORT 事件数组或带有 traceEvents 的 JSON 文件。"),
+    ).toBeVisible();
   });
 
   it("欢迎页提供打开与对比入口", () => {

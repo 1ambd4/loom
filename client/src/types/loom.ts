@@ -27,6 +27,29 @@
  */
 
 // ---------------------------------------------------------------------------
+// Trace 导入（对应 loom-view/src/profile.rs）
+// ---------------------------------------------------------------------------
+
+/** ORT/Chrome complete event, with timestamps and durations in microseconds. */
+export interface TraceEvent {
+  /** Index in the original event array, including ignored events. */
+  id: number;
+  name: string;
+  cat: string;
+  pid: number | string | null;
+  tid: number | string | null;
+  ts: number;
+  dur: number;
+  args: Record<string, unknown>;
+}
+
+/** Parsed trace from loom_view::profile, before graph-specific analysis. */
+export interface ProfileTrace {
+  events: TraceEvent[];
+  ignored: number;
+}
+
+// ---------------------------------------------------------------------------
 // 单模型视图（对应 dto.rs 上半部分）
 // ---------------------------------------------------------------------------
 

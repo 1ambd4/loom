@@ -6,7 +6,9 @@
 mod app_update;
 mod build_info;
 mod model;
+mod profile;
 
 pub use app_update::*;
 pub use build_info::*;
 pub use model::*;
+pub use profile::*;

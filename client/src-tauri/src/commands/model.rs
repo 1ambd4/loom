@@ -42,15 +42,6 @@ pub fn diff_models(left: PathBuf, right: PathBuf) -> Result<DiffView, CommandErr
     )?)
 }
 
-/// 读取用户选择的 ORT/Chrome trace。解析与汇总由前端完成，原文件不会被修改。
-#[tauri::command]
-pub async fn read_profile(path: PathBuf) -> Result<String, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || std::fs::read_to_string(path))
-        .await
-        .map_err(|error| CommandError::new("internal", error.to_string()))?
-        .map_err(CommandError::from)
-}
-
 /// 按需重新读取模型，避免把所有权重的长预览打包进图视图。
 #[tauri::command]
 pub async fn tensor_preview(

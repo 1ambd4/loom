@@ -7,7 +7,7 @@
  * - 返回值有确切类型（`invoke` 本身是 `Promise<unknown>` 级别的宽容）；
  * - 错误统一成 {@link LoomApiError}，UI 用 `instanceof` 一处判定即可。
  *
- * 命令定义见 `client/src-tauri/src/commands/model.rs` 与 `build_info.rs`。
+ * 命令定义见 client/src-tauri/src/commands/。
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -17,6 +17,7 @@ import type {
   BuildInfo,
   DiffView,
   GraphView,
+  ProfileTrace,
 } from "@/types/loom";
 
 /**
@@ -88,6 +89,10 @@ export function describeCommandError(
   if (error instanceof LoomApiError) {
     const { kind, code, message } = error;
     switch (code) {
+      case "invalidJson":
+      case "invalidTrace":
+      case "noTimedEvents":
+        return messages.profile[code];
       case "update_state":
       case "no_pending_update":
       case "init_updater":
@@ -125,7 +130,7 @@ export function diffModels(left: string, right: string): Promise<DiffView> {
   return command("diff_models", { left, right });
 }
 
-export function readProfile(path: string): Promise<string> {
+export function readProfile(path: string): Promise<ProfileTrace> {
   return command("read_profile", { path });
 }
 

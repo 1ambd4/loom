@@ -25,6 +25,7 @@
 pub mod category;
 pub mod dto;
 pub mod op_inputs;
+pub mod profile;
 pub mod view;
 
 pub use dto::*;

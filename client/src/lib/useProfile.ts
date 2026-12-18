@@ -6,8 +6,7 @@ import {
   analyzeProfile,
   createProfileMatcher,
   formatDuration,
-  parseProfile,
-  ProfileError,
+  organizeProfile,
   type ProfileDocument,
 } from "@/lib/profiling";
 import type { PerformanceMark } from "@/netron-render/types";
@@ -67,9 +66,9 @@ export function useProfile(view: GraphView, labelCount: number) {
         filters: [{ name: copy.fileType, extensions: ["json"] }],
       });
       if (path === null || ticket !== pending.current) return;
-      const json = await readProfile(path);
+      const trace = await readProfile(path);
       if (ticket !== pending.current) return;
-      const data = parseProfile(json);
+      const data = organizeProfile(trace);
       const name =
         path.slice(
           Math.max(path.lastIndexOf("/"), path.lastIndexOf("\u005c")) + 1,
@@ -91,12 +90,7 @@ export function useProfile(view: GraphView, labelCount: number) {
     eventId,
     selectEvent,
     busy,
-    error:
-      error === null
-        ? null
-        : error.cause instanceof ProfileError
-          ? copy[error.cause.reason]
-          : describeCommandError(error.cause, messages),
+    error: error === null ? null : describeCommandError(error.cause, messages),
     importFile,
     marks,
     nodes,
