@@ -364,12 +364,33 @@ pub struct AttrChangeView {
 /// 一个输入槽位的变化。
 #[derive(Debug, Clone, Serialize)]
 pub struct InputChangeView {
-    /// 槽位号。
+    /// 原始槽位号（从 0 开始）。
     pub slot: u32,
-    /// 左侧来源种类描述，例如 `producer n12` / `graph input` / `constant` / `none`。
-    pub left: Option<String>,
-    /// 右侧来源种类描述。
-    pub right: Option<String>,
+    pub left: Option<ValueSourceView>,
+    pub right: Option<ValueSourceView>,
+}
+
+/// 连接的起点，包含足够的信息来区分同类来源和同一生产者的多个输出。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ValueSourceView {
+    GraphInput {
+        name: String,
+    },
+    Initializer {
+        name: String,
+    },
+    OuterScope {
+        name: String,
+    },
+    Missing {
+        name: String,
+    },
+    Produced {
+        name: String,
+        node: String,
+        output_slot: Option<u32>,
+    },
 }
 
 /// 一对配对节点的变化详情。
@@ -408,6 +429,14 @@ pub struct PortChangeView {
     pub left: Option<String>,
     /// 右侧类型。
     pub right: Option<String>,
+    /// 同名图输出改接时的来源差异。
+    pub source: Option<PortSourceChangeView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortSourceChangeView {
+    pub left: Option<ValueSourceView>,
+    pub right: Option<ValueSourceView>,
 }
 
 /// diff 的统计。
@@ -438,8 +467,10 @@ pub struct DiffSummary {
     pub removed_values: usize,
     /// 只在右侧的伪节点数。
     pub added_values: usize,
-    /// 是否没有任何结构差异。
+    /// 比较范围内没有检测到差异，也没有未验证的项目。
     pub empty: bool,
+    /// 两侧主图中会影响比较的结构问题总数。
+    pub graph_issues: usize,
     /// 图输入变化。
     pub inputs: Vec<PortChangeView>,
     /// 图输出变化。

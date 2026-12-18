@@ -77,6 +77,8 @@ pub struct Value {
     pub initializer: Option<TensorMeta>,
     /// 生产这个值的节点。`None` = 图输入或 initializer。
     pub producer: Option<NodeId>,
+    /// 输出在生产者的 `NodeProto.output` 中的位置（从 0 开始）。
+    pub producer_slot: Option<u32>,
     /// 消费这个值的节点，按原图节点顺序。
     pub consumers: Vec<NodeId>,
 }
@@ -407,6 +409,7 @@ impl Builder {
             roles: Vec::new(),
             initializer: None,
             producer: None,
+            producer_slot: None,
             consumers: Vec::new(),
         });
         self.by_name.insert(name.to_owned(), id);
@@ -491,7 +494,7 @@ impl Builder {
         }
 
         let mut outputs: Vec<ValueId> = Vec::new();
-        for output in list(proto, "output") {
+        for (slot, output) in list(proto, "output").iter().enumerate() {
             let output_name = output.as_str().unwrap_or_default();
             let value_id = self.intern(output_name);
             self.add_role(value_id, ValueRole::NodeOutput);
@@ -505,6 +508,7 @@ impl Builder {
                 }
             } else {
                 self.values[value_id.0 as usize].producer = Some(id);
+                self.values[value_id.0 as usize].producer_slot = Some(slot as u32);
             }
             outputs.push(value_id);
         }

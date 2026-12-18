@@ -122,7 +122,7 @@ pub struct NodeChange {
     pub input_count: bool,
     /// 输出数量是否变了。
     pub output_count: bool,
-    /// 输入来源是否变了（长度与左侧输入数一致）。
+    /// 有变化的输入槽位，按原始槽位号排序。
     pub inputs: Vec<InputChange>,
 }
 
@@ -134,9 +134,6 @@ impl NodeChange {
             && self.attributes.is_empty()
             && !self.input_count
             && !self.output_count
-            // `compare_nodes` already resolved produced inputs through the
-            // partner map and records only real rewires here. InputChange's
-            // type-level helper cannot make that decision on its own.
             && self.inputs.is_empty()
     }
 }
@@ -144,27 +141,12 @@ impl NodeChange {
 /// 一个输入槽位的变化。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputChange {
-    /// 左侧来源。
-    pub left: Option<ValueKind>,
-    /// 右侧来源。
-    pub right: Option<ValueKind>,
-}
-
-impl InputChange {
-    /// 是否变了。
-    ///
-    /// 只比较**种类**，不比较具体配对的节点 —— 两个 `Produced` 就算指向
-    /// 不同节点也算"没变"，不然只要上游一变整条链全红，噪声太大。
-    #[must_use]
-    pub fn changed(&self) -> bool {
-        match (self.left, self.right) {
-            (Some(left), Some(right)) => {
-                std::mem::discriminant(&left) != std::mem::discriminant(&right)
-            }
-            (None, None) => false,
-            _ => true,
-        }
-    }
+    /// 消费者输入槽位（从 0 开始）。
+    pub slot: u32,
+    /// 左侧来源值。
+    pub left: Option<ValueId>,
+    /// 右侧来源值。
+    pub right: Option<ValueId>,
 }
 
 /// 属性变化。
@@ -187,6 +169,8 @@ pub struct ValueChange {
     pub left: Option<ValueId>,
     /// 右侧的值。
     pub right: Option<ValueId>,
+    /// 同名图输出改接到了另一个来源。
+    pub source_changed: bool,
 }
 
 /// 整张图的差异。
@@ -319,8 +303,8 @@ pub fn diff(left: &Graph, right: &Graph) -> Diff {
         .filter(|i| !used_right.contains(i))
         .map(|i| NodeId(i as u32))
         .collect();
-    let inputs = diff_values(left, right, true);
-    let outputs = diff_values(left, right, false);
+    let inputs = diff_values(left, right, &partners, true);
+    let outputs = diff_values(left, right, &partners, false);
     let mut left_index = BTreeMap::new();
     let mut right_index = BTreeMap::new();
     for (index, pair) in pairs.iter().enumerate() {
@@ -455,9 +439,23 @@ impl Matching {
                 if !matches!(l.ty.kind, Unknown) && !matches!(r.ty.kind, Unknown) {
                     score += if l.ty == r.ty { 4 } else { -1 };
                 }
+                // Same-shaped inputs and weights still identify distinct branches.
+                if l.name == r.name
+                    && ((l.is_graph_input() && r.is_graph_input())
+                        || (l.is_initializer() && r.is_initializer()))
+                {
+                    score += 12;
+                }
             }
             score += match (lv.and_then(|v| v.producer), rv.and_then(|v| v.producer)) {
-                (Some(l), Some(r)) => self.neighbor_score(l, r, 170, -70),
+                (Some(l), Some(r)) => {
+                    self.neighbor_score(l, r, 170, -70)
+                        + if lv.and_then(|v| v.producer_slot) == rv.and_then(|v| v.producer_slot) {
+                            8
+                        } else {
+                            0
+                        }
+                }
                 (None, None) => 0,
                 _ => -25,
             };
@@ -553,6 +551,7 @@ mod topology_tests {
                         roles: Vec::new(),
                         initializer: None,
                         producer: None,
+                        producer_slot: None,
                         consumers: Vec::new(),
                     });
                     id
@@ -567,6 +566,7 @@ mod topology_tests {
                 roles: vec![loom_ir::ValueRole::NodeOutput],
                 initializer: None,
                 producer: Some(NodeId(i as u32)),
+                producer_slot: Some(0),
                 consumers: Vec::new(),
             });
             values.insert((*output_name).to_string(), output);
@@ -1040,38 +1040,54 @@ fn compare_nodes(
         }
     }
 
-    // Inputs are compared through the final node pairing. Raw node ids differ
-    // after harmless upstream edits, while ValueKind alone would miss rewiring
-    // between two same-op producers. A produced input is unchanged precisely
-    // when its producer is the mapped partner of the other producer.
     let slots = left_node.inputs.len().max(right_node.inputs.len());
     for slot in 0..slots {
         let left_input = left_node.inputs.get(slot).copied().flatten();
         let right_input = right_node.inputs.get(slot).copied().flatten();
-        let left_kind = left_input.map(|v| classify(left, v));
-        let right_kind = right_input.map(|v| classify(right, v));
-        let differs = match (left_kind, right_kind) {
-            (Some(ValueKind::Produced(lp)), Some(ValueKind::Produced(rp))) => {
-                partners.get(&lp).copied() != Some(rp)
-            }
-            _ => InputChange {
-                left: left_kind,
-                right: right_kind,
-            }
-            .changed(),
-        };
-        if differs {
+        if !same_source(left, left_input, right, right_input, partners) {
             change.inputs.push(InputChange {
-                left: left_kind,
-                right: right_kind,
+                slot: slot as u32,
+                left: left_input,
+                right: right_input,
             });
         }
     }
 
     change
 }
+
+/// 内部张量可改名；它的连接由已配对的生产者和输出槽位决定。
+/// 图输入、权重和外层作用域引用则由名字标识。
+fn same_source(
+    left: &Graph,
+    left_id: Option<ValueId>,
+    right: &Graph,
+    right_id: Option<ValueId>,
+    partners: &BTreeMap<NodeId, NodeId>,
+) -> bool {
+    match (left_id, right_id) {
+        (None, None) => true,
+        (Some(l), Some(r)) => match (classify(left, l), classify(right, r)) {
+            (ValueKind::Produced(lp), ValueKind::Produced(rp)) => {
+                partners.get(&lp) == Some(&rp)
+                    && left.value(l).and_then(|v| v.producer_slot)
+                        == right.value(r).and_then(|v| v.producer_slot)
+            }
+            (lk, rk) => {
+                lk == rk && left.value(l).map(|v| &v.name) == right.value(r).map(|v| &v.name)
+            }
+        },
+        _ => false,
+    }
+}
+
 /// 比较两边的图输入或图输出。
-fn diff_values(left: &Graph, right: &Graph, graph_inputs: bool) -> Vec<ValueChange> {
+fn diff_values(
+    left: &Graph,
+    right: &Graph,
+    partners: &BTreeMap<NodeId, NodeId>,
+    graph_inputs: bool,
+) -> Vec<ValueChange> {
     let pick = |graph: &Graph| -> Vec<(String, ValueId)> {
         let mut values: Vec<(String, ValueId)> = graph
             .values
@@ -1113,11 +1129,14 @@ fn diff_values(left: &Graph, right: &Graph, graph_inputs: bool) -> Vec<ValueChan
                 (Some(l), Some(r)) => l.ty != r.ty,
                 _ => false,
             };
-            if type_changed {
+            let source_changed = !graph_inputs
+                && !same_source(left, Some(*left_id), right, Some(*right_id), partners);
+            if type_changed || source_changed {
                 changes.push(ValueChange {
                     name: left_name.clone(),
                     left: Some(*left_id),
                     right: Some(*right_id),
+                    source_changed,
                 });
             }
         } else {
@@ -1125,6 +1144,7 @@ fn diff_values(left: &Graph, right: &Graph, graph_inputs: bool) -> Vec<ValueChan
                 name: left_name.clone(),
                 left: Some(*left_id),
                 right: None,
+                source_changed: false,
             });
         }
     }
@@ -1134,6 +1154,7 @@ fn diff_values(left: &Graph, right: &Graph, graph_inputs: bool) -> Vec<ValueChan
                 name: right_name.clone(),
                 left: None,
                 right: Some(*right_id),
+                source_changed: false,
             });
         }
     }
@@ -1148,27 +1169,6 @@ mod tests {
     fn side_labels() {
         assert_eq!(Side::Left.label(), "left");
         assert_eq!(Side::Right.label(), "right");
-    }
-
-    #[test]
-    fn input_change_compares_kind_only() {
-        let same = InputChange {
-            left: Some(ValueKind::Produced(NodeId(1))),
-            right: Some(ValueKind::Produced(NodeId(7))),
-        };
-        assert!(!same.changed());
-
-        let different = InputChange {
-            left: Some(ValueKind::Produced(NodeId(1))),
-            right: Some(ValueKind::Initializer),
-        };
-        assert!(different.changed());
-
-        let missing = InputChange {
-            left: Some(ValueKind::Empty),
-            right: None,
-        };
-        assert!(missing.changed());
     }
 
     #[test]

@@ -292,6 +292,7 @@ function summary(overrides: Partial<DiffSummary> = {}): DiffSummary {
     removed_values: 0,
     added_values: 0,
     empty: false,
+    graph_issues: 0,
     inputs: [],
     outputs: [],
     meta_notes: [],
@@ -324,7 +325,24 @@ describe("DiffSummaryPanel", () => {
         changes={[]}
       />,
     );
-    expect(screen.getByText("两张图结构完全一致")).toBeInTheDocument();
+    expect(screen.getByText("在已比较的范围内未发现差异")).toBeInTheDocument();
+  });
+
+  it("在节点和图输出的差异中展示原始槽位及来源", () => {
+    const left = { kind: "produced", name: "a", node: "Split", output_slot: 0 } as const;
+    const right = { kind: "produced", name: "b", node: "Split", output_slot: 1 } as const;
+    render(
+      <DiffSummaryPanel
+        summary={summary({ outputs: [{name: "y", left: "float32[1]", right: "float32[1]", source: {left, right}}] })}
+        changes={[change({ inputs: [{ slot: 2, left, right }] })]}
+      />,
+    );
+    fireEvent.click(screen.getByText("节点变化"));
+    fireEvent.click(screen.getByText("图输入 / 输出"));
+    expect(screen.getByText("输入 3")).toBeVisible();
+    expect(screen.getByText("连接来源")).toBeVisible();
+    expect(screen.getAllByText("Split · 输出 1: a → Split · 输出 2: b")).toHaveLength(2);
+    expect(screen.queryByText("float32[1] → float32[1]")).not.toBeInTheDocument();
   });
 
   it("展示四类计数", () => {
@@ -485,7 +503,7 @@ describe("DiffSummaryPanel", () => {
   it("明确标出无法验证完整内容的权重", () => {
     render(
       <DiffSummaryPanel
-        summary={summary()}
+        summary={summary({ changed: 0, added: 0, removed: 0 })}
         changes={[]}
         expandedWeightId="weight:external"
         weights={[{
@@ -499,7 +517,9 @@ describe("DiffSummaryPanel", () => {
         }]}
       />,
     );
-    fireEvent.click(screen.getByText("权重变化"));
+    expect(screen.queryByText("在已比较的范围内未发现差异")).not.toBeInTheDocument();
+    expect(screen.queryByText("权重变化")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("未验证的权重"));
     expect(screen.getByText("内容未验证")).toBeInTheDocument();
     expect(screen.getByRole("note")).toHaveTextContent("已按潜在变化列出");
   });

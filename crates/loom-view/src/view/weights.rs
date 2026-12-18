@@ -480,6 +480,7 @@ mod tests {
                 byte_len: Some(4),
             }),
             producer: None,
+            producer_slot: None,
             consumers: Vec::new(),
         };
 

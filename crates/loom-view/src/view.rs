@@ -48,7 +48,7 @@ mod weights;
 
 use std::collections::{HashMap, HashSet};
 
-use loom_diff::signature::ValueKind;
+use loom_diff::signature::{classify, ValueKind};
 use loom_diff::{Diff, MatchMethod, NodeStatus, Side};
 use loom_ir::{Attribute, AttributeValue, Graph, GraphIssue, Node, NodeId, Value, ValueId};
 use loom_onnx::fields::{list, message, messages, stored};
@@ -61,8 +61,9 @@ use crate::category::category_for;
 use crate::dto::{
     AttrChangeView, AttrView, DiffStatus, DiffSummary, DiffView, GraphInfo, GraphPort, GraphStats,
     GraphView, InputChangeView, IssueView, MatchKind, MetaNote, MetaNoteKind, MetaPair, ModelMeta,
-    NodeChangeView, NodeDetail, NodeKind, OpsetView, PortChangeView, RenderEdge, RenderNode,
-    TensorMetaView, ValueRef, WeightDiffView,
+    NodeChangeView, NodeDetail, NodeKind, OpsetView, PortChangeView, PortSourceChangeView,
+    RenderEdge, RenderNode, TensorMetaView, ValueRef, ValueSourceView, WeightDiffView,
+    WeightVerification,
 };
 use crate::op_inputs::input_slot;
 use crate::Result;
@@ -128,9 +129,10 @@ pub fn build_diff_view(
             identity: &right_identity,
         },
     );
-    // 只索引发生变化的权重。其余行在生成 chip 时默认为 Same。
+    // 只有已确认的权重变化才在图上高亮。
     let weight_status = weights
         .iter()
+        .filter(|w| w.verification == WeightVerification::Verified)
         .map(|w| (w.name.as_str(), w.status))
         .collect();
     let mut left = build_side(
@@ -147,16 +149,16 @@ pub fn build_diff_view(
         &right_tensors,
         Some(&weight_status),
     );
-    mark_unique_edges(&mut left.edges, &right.edges, DiffStatus::Removed);
-    mark_unique_edges(&mut right.edges, &left.edges, DiffStatus::Added);
+    mark_edges(&mut left.edges, &right.edges, DiffStatus::Removed);
+    mark_edges(&mut right.edges, &left.edges, DiffStatus::Added);
 
     let counts = diff.counts();
     let removed_values = count_values(&left, left_graph, &weights, DiffStatus::Removed);
     let added_values = count_values(&right, right_graph, &weights, DiffStatus::Added);
     let input_changes = port_changes(left_graph, right_graph, &diff.inputs);
     let output_changes = port_changes(left_graph, right_graph, &diff.outputs);
-    // `Diff::is_empty()` 只看算子节点，看不见"只删了一个权重"这类变化，
-    // 所以这里按用户实际能看到的东西重新判定。
+    let meta_notes = meta_notes(left_model, right_model);
+    let graph_issues = left.issues.len() + right.issues.len();
     let empty = counts.changed == 0
         && counts.removed == 0
         && counts.added == 0
@@ -164,7 +166,9 @@ pub fn build_diff_view(
         && added_values == 0
         && input_changes.is_empty()
         && output_changes.is_empty()
-        && weights.is_empty();
+        && weights.is_empty()
+        && meta_notes.is_empty()
+        && graph_issues == 0;
     let summary = DiffSummary {
         // 折叠掉的 Constant 不画在图上，摘要里的 same 也跟着按图上实际可见的
         // same 算子数算，否则摘要与着色会对不上。
@@ -175,9 +179,10 @@ pub fn build_diff_view(
         removed_values,
         added_values,
         empty,
+        graph_issues,
         inputs: input_changes,
         outputs: output_changes,
-        meta_notes: meta_notes(left_model, right_model),
+        meta_notes,
     };
 
     let changes = node_changes(left_graph, right_graph, diff);
@@ -220,11 +225,10 @@ fn node_changes(left_graph: &Graph, right_graph: &Graph, diff: &Diff) -> Vec<Nod
                     inputs: change
                         .inputs
                         .iter()
-                        .enumerate()
-                        .map(|(slot, input)| InputChangeView {
-                            slot: slot as u32,
-                            left: input.left.map(value_kind_label),
-                            right: input.right.map(value_kind_label),
+                        .map(|input| InputChangeView {
+                            slot: input.slot,
+                            left: source_view(left_graph, input.left),
+                            right: source_view(right_graph, input.right),
                         })
                         .collect(),
                 })
@@ -243,6 +247,7 @@ fn node_changes(left_graph: &Graph, right_graph: &Graph, diff: &Diff) -> Vec<Nod
 struct NodeEntry {
     id: String,
     status: DiffStatus,
+    rewired_inputs: Vec<u32>,
 }
 
 /// 节点 → 视图 id / 状态的映射。
@@ -251,6 +256,7 @@ struct Identity {
     nodes: HashMap<NodeId, NodeEntry>,
     only_here: HashSet<String>,
     unmatched: DiffStatus,
+    rewired_outputs: HashSet<ValueId>,
 }
 
 impl Identity {
@@ -264,6 +270,7 @@ impl Identity {
                     NodeEntry {
                         id: node.id.to_string(),
                         status: DiffStatus::Same,
+                        rewired_inputs: Vec::new(),
                     },
                 )
             })
@@ -272,6 +279,7 @@ impl Identity {
             nodes,
             only_here: HashSet::new(),
             unmatched: DiffStatus::Same,
+            rewired_outputs: HashSet::new(),
         }
     }
 
@@ -290,6 +298,12 @@ impl Identity {
                         NodeEntry {
                             id: pair.left.to_string(),
                             status: status_of(&pair.status),
+                            rewired_inputs: match &pair.status {
+                                NodeStatus::Changed(change) => {
+                                    change.inputs.iter().map(|input| input.slot).collect()
+                                }
+                                _ => Vec::new(),
+                            },
                         }
                     }
                     None => NodeEntry {
@@ -298,6 +312,7 @@ impl Identity {
                             Side::Right => format!("a{}", node.id.0),
                         },
                         status: unmatched,
+                        rewired_inputs: Vec::new(),
                     },
                 };
                 (node.id, entry)
@@ -307,6 +322,15 @@ impl Identity {
             nodes,
             only_here,
             unmatched,
+            rewired_outputs: diff
+                .outputs
+                .iter()
+                .filter(|change| change.source_changed)
+                .filter_map(|change| match side {
+                    Side::Left => change.left,
+                    Side::Right => change.right,
+                })
+                .collect(),
         }
     }
 
@@ -315,6 +339,7 @@ impl Identity {
         static FALLBACK: NodeEntry = NodeEntry {
             id: String::new(),
             status: DiffStatus::Same,
+            rewired_inputs: Vec::new(),
         };
         self.nodes.get(&id).unwrap_or(&FALLBACK)
     }
@@ -685,12 +710,17 @@ fn build_side(
     }
 }
 
-// 配对节点已共享展示 ID。只比较画面上的有向连线，属性变化不影响连线颜色。
-fn mark_unique_edges(edges: &mut [RenderEdge], other: &[RenderEdge], status: DiffStatus) {
-    let shared: HashSet<_> = other.iter().map(|edge| (&edge.from, &edge.to)).collect();
+// 两侧都有的画面连线只要承载了一个变化槽位，就在两侧标记为变化。
+fn mark_edges(edges: &mut [RenderEdge], other: &[RenderEdge], status: DiffStatus) {
+    let shared: HashMap<_, _> = other
+        .iter()
+        .map(|edge| ((&edge.from, &edge.to), edge.status))
+        .collect();
     for edge in edges {
-        if !shared.contains(&(&edge.from, &edge.to)) {
-            edge.status = status;
+        match shared.get(&(&edge.from, &edge.to)) {
+            None => edge.status = status,
+            Some(DiffStatus::Changed) => edge.status = DiffStatus::Changed,
+            _ => {}
         }
     }
 }
@@ -699,7 +729,7 @@ fn build_edges(graph: &Graph, identity: &Identity, layout: &Layout) -> Vec<Rende
     let mut edges: Vec<RenderEdge> = Vec::new();
     // 去重键就是 (from, to)：边不带标签，同一对节点之间的多条连线在
     // grapher 里本来也会被 `setEdge()` 合并成一条（它按 `v:w` 作键）。
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
 
     let source_of = |value: &Value| -> Option<String> {
         if let Some(producer) = value.producer {
@@ -727,18 +757,25 @@ fn build_edges(graph: &Graph, identity: &Identity, layout: &Layout) -> Vec<Rende
         if layout.folded_nodes.contains(&node.id) {
             continue;
         }
-        let target = identity.node(node.id).id.clone();
+        let entry = identity.node(node.id);
+        let target = &entry.id;
         if target.is_empty() {
             continue;
         }
-        for (_, value_id) in node.real_inputs() {
+        for (slot, value_id) in node.real_inputs() {
             let Some(value) = graph.value(value_id) else {
                 continue;
             };
             let Some(from) = source_of(value) else {
                 continue;
             };
-            push_edge(&mut edges, &mut seen, from, target.clone());
+            push_edge(
+                &mut edges,
+                &mut seen,
+                from,
+                target.clone(),
+                entry.rewired_inputs.binary_search(&slot).is_ok(),
+            );
         }
     }
 
@@ -752,6 +789,7 @@ fn build_edges(graph: &Graph, identity: &Identity, layout: &Layout) -> Vec<Rende
             &mut seen,
             from,
             format!("out:{}", value.display_name()),
+            identity.rewired_outputs.contains(&value.id),
         );
     }
 
@@ -760,18 +798,23 @@ fn build_edges(graph: &Graph, identity: &Identity, layout: &Layout) -> Vec<Rende
 
 fn push_edge(
     edges: &mut Vec<RenderEdge>,
-    seen: &mut HashSet<(String, String)>,
+    seen: &mut HashMap<(String, String), usize>,
     from: String,
     to: String,
+    rewired: bool,
 ) {
-    if !seen.insert((from.clone(), to.clone())) {
-        return;
-    }
-    edges.push(RenderEdge {
-        from,
-        to,
-        status: DiffStatus::Same,
+    let index = seen.entry((from.clone(), to.clone())).or_insert_with(|| {
+        let index = edges.len();
+        edges.push(RenderEdge {
+            from,
+            to,
+            status: DiffStatus::Same,
+        });
+        index
     });
+    if rewired {
+        edges[*index].status = DiffStatus::Changed;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1158,15 +1201,34 @@ fn attribute_kind(value: &AttributeValue) -> &'static str {
     }
 }
 
-fn value_kind_label(kind: ValueKind) -> String {
-    match kind {
-        ValueKind::Empty => "none".to_owned(),
-        ValueKind::Initializer => "constant".to_owned(),
-        ValueKind::GraphInput => "graph input".to_owned(),
-        ValueKind::OuterScope => "outer scope".to_owned(),
-        ValueKind::Produced(node) => format!("producer {node}"),
-        ValueKind::Missing => "missing".to_owned(),
-    }
+fn source_view(graph: &Graph, id: Option<ValueId>) -> Option<ValueSourceView> {
+    let id = id?;
+    let value = graph.value(id)?;
+    let name = value.display_name();
+    Some(match classify(graph, id) {
+        ValueKind::Empty => return None,
+        ValueKind::Initializer => ValueSourceView::Initializer { name },
+        ValueKind::GraphInput => ValueSourceView::GraphInput { name },
+        ValueKind::OuterScope => ValueSourceView::OuterScope { name },
+        ValueKind::Missing => ValueSourceView::Missing { name },
+        ValueKind::Produced(id) => {
+            let node = graph.node(id).map_or_else(
+                || id.to_string(),
+                |node| {
+                    if node.name.is_empty() {
+                        format!("{} ({id})", node.op_type)
+                    } else {
+                        node.name.clone()
+                    }
+                },
+            );
+            ValueSourceView::Produced {
+                name,
+                node,
+                output_slot: value.producer_slot,
+            }
+        }
+    })
 }
 
 fn dims_display(dims: &[i64]) -> String {
@@ -1267,6 +1329,10 @@ fn port_changes(
                 .right
                 .and_then(|id| right.value(id))
                 .map(|value| value.ty.display()),
+            source: change.source_changed.then(|| PortSourceChangeView {
+                left: source_view(left, change.left),
+                right: source_view(right, change.right),
+            }),
         })
         .collect()
 }
@@ -2469,6 +2535,197 @@ mod tests {
         assert_eq!(left_ids, right_ids);
     }
 
+    fn compare_fixture(
+        inputs: &[(&str, &[i64])],
+        nodes: Vec<DynamicMessage>,
+        weights: Vec<DynamicMessage>,
+    ) -> Model {
+        let mut graph = DynamicMessage::new(loom_onnx::descriptor::graph_descriptor());
+        set_list(
+            &mut graph,
+            "input",
+            inputs
+                .iter()
+                .map(|(name, dims)| value_info(name, dims))
+                .collect(),
+        );
+        set_list(&mut graph, "output", vec![value_info("y", &[1])]);
+        set_list(&mut graph, "node", nodes);
+        set_list(&mut graph, "initializer", weights);
+        let mut model = DynamicMessage::new(loom_onnx::descriptor::model_descriptor());
+        model.set_field_by_name("ir_version", ProtoValue::I64(8));
+        set_default_opset(&mut model, 17);
+        model.set_field_by_name("graph", ProtoValue::Message(graph));
+        Model::from_bytes(model.encode_to_vec()).unwrap()
+    }
+
+    fn compare_models(left: &Model, right: &Model) -> DiffView {
+        let lg = Graph::from_model(left).unwrap();
+        let rg = Graph::from_model(right).unwrap();
+        assert!(lg.issues.is_empty() && rg.issues.is_empty());
+        let diff = loom_diff::diff(&lg, &rg);
+        build_diff_view(left, &lg, right, &rg, &diff).unwrap()
+    }
+
+    #[test]
+    fn swapping_graph_input_operands_marks_the_consumer_and_both_routes() {
+        let make = |operands: &[&str]| {
+            compare_fixture(
+                &[("a", &[1]), ("b", &[1])],
+                vec![node("Sub", operands, &["y"])],
+                vec![],
+            )
+        };
+        let view = compare_models(&make(&["a", "b"]), &make(&["b", "a"]));
+        assert!(!view.summary.empty);
+        assert_eq!(view.summary.changed, 1);
+        assert_eq!(view.changes[0].inputs.len(), 2);
+        assert_eq!(
+            view.changes[0].inputs[0].left,
+            Some(ValueSourceView::GraphInput { name: "a".into() })
+        );
+        assert_eq!(
+            view.changes[0].inputs[0].right,
+            Some(ValueSourceView::GraphInput { name: "b".into() })
+        );
+        for side in [&view.left, &view.right] {
+            assert_eq!(
+                side.edges
+                    .iter()
+                    .filter(|edge| edge.status == DiffStatus::Changed)
+                    .count(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn changing_one_split_connection_reports_the_original_slot_on_the_merged_route() {
+        let make = |names: &[&str], last: &str| {
+            compare_fixture(
+                &[("x", &[2])],
+                vec![
+                    node("Split", &["x"], names),
+                    node("Sub", &[names[0], last], &["y"]),
+                ],
+                vec![],
+            )
+        };
+        let left = make(&["a", "b"], "b");
+        let view = compare_models(&left, &make(&["c", "d"], "c"));
+        assert!(!view.summary.empty);
+        let inputs = &view.changes[0].inputs;
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].slot, 1);
+        assert!(matches!(
+            inputs[0].left,
+            Some(ValueSourceView::Produced {
+                output_slot: Some(1),
+                ..
+            })
+        ));
+        assert!(matches!(
+            inputs[0].right,
+            Some(ValueSourceView::Produced {
+                output_slot: Some(0),
+                ..
+            })
+        ));
+        for side in [&view.left, &view.right] {
+            let edges: Vec<_> = side
+                .edges
+                .iter()
+                .filter(|edge| edge.from == "n0" && edge.to == "n1")
+                .collect();
+            assert_eq!(edges.len(), 1);
+            assert_eq!(edges[0].status, DiffStatus::Changed);
+        }
+        // Renaming temporary tensors alone doesn't change the connection.
+        assert!(compare_models(&left, &make(&["c", "d"], "d")).summary.empty);
+    }
+
+    #[test]
+    fn rebinding_an_input_to_an_existing_weight_is_a_connection_change() {
+        let make = |name| {
+            compare_fixture(
+                &[("x", &[1])],
+                vec![node("Sub", &["x", name], &["y"])],
+                vec![scalar_weight("a", 1.0), scalar_weight("b", 2.0)],
+            )
+        };
+        let view = compare_models(&make("a"), &make("b"));
+        assert!(!view.summary.empty);
+        assert!(view.weights.is_empty(), "neither weight's data changed");
+        assert_eq!(view.changes[0].inputs[0].slot, 1);
+    }
+
+    #[test]
+    fn reordering_same_op_branches_preserves_connections_to_named_inputs() {
+        let make = |reverse| {
+            let mut nodes = vec![node("Relu", &["x"], &["a"]), node("Relu", &["z"], &["b"])];
+            if reverse {
+                nodes.reverse();
+            }
+            nodes.push(node("Sub", &["a", "b"], &["y"]));
+            compare_fixture(&[("x", &[1]), ("z", &[1])], nodes, vec![])
+        };
+        let view = compare_models(&make(false), &make(true));
+        assert!(view.summary.empty);
+    }
+
+    #[test]
+    fn graph_output_rewired_to_a_different_slot_is_reported_even_with_the_same_type() {
+        let make = |outputs: &[&str]| {
+            compare_fixture(&[("x", &[2])], vec![node("Split", &["x"], outputs)], vec![])
+        };
+        let view = compare_models(&make(&["y", "rest"]), &make(&["rest", "y"]));
+        assert!(!view.summary.empty);
+        assert_eq!(view.summary.changed, 0);
+        assert_eq!(view.summary.outputs.len(), 1);
+        assert!(view.summary.outputs[0].source.is_some());
+        for side in [&view.left, &view.right] {
+            let output = side.edges.iter().find(|edge| edge.to == "out:y").unwrap();
+            assert_eq!(output.status, DiffStatus::Changed);
+        }
+    }
+
+    #[test]
+    fn unreadable_weights_prevent_an_empty_summary_without_highlighting_weight_chips() {
+        let mut external = weight("w", &[1]);
+        external.set_field_by_name("data_location", ProtoValue::EnumNumber(1));
+        let mut location = DynamicMessage::new(loom_onnx::descriptor::message(
+            loom_onnx::descriptor::STRING_STRING_ENTRY,
+        ));
+        location.set_field_by_name("key", ProtoValue::String("location".into()));
+        location.set_field_by_name("value", ProtoValue::String("weights.bin".into()));
+        set_list(&mut external, "external_data", vec![location]);
+        let model = compare_fixture(
+            &[("x", &[1])],
+            vec![node("Sub", &["x", "w"], &["y"])],
+            vec![external],
+        );
+        let view = compare_models(&model, &model);
+        assert!(!view.summary.empty);
+        assert_eq!(view.summary.changed, 0);
+        assert_eq!(view.weights.len(), 1);
+        assert_eq!(view.weights[0].verification, WeightVerification::Unverified);
+        assert_eq!(
+            node_by_id(&view.left, "n0").weight_status,
+            [DiffStatus::Same]
+        );
+    }
+
+    #[test]
+    fn invalid_graphs_do_not_receive_an_empty_summary() {
+        let model = compare_fixture(&[("x", &[1])], vec![node("Relu", &["x"], &["h"])], vec![]);
+        let graph = Graph::from_model(&model).unwrap();
+        let diff = loom_diff::diff(&graph, &graph);
+        let view = build_diff_view(&model, &graph, &model, &graph, &diff).unwrap();
+        assert!(!view.summary.empty);
+        assert_eq!(view.summary.graph_issues, 2);
+        assert_eq!(view.summary.changed, 0);
+    }
+
     /// `metadata_props` 是放模型版本这类信息的标准位置，必须进 `meta_notes`。
     #[test]
     fn metadata_props_differences_become_meta_notes() {
@@ -2481,11 +2738,16 @@ mod tests {
             build_diff_view(&left_model, &left_graph, &right_model, &right_graph, &diff)
                 .expect("diff view")
                 .summary
-                .meta_notes
         };
 
         // 只在左侧存在。
-        let notes = make(&[("model_version_tag", "v1.2.3")]);
+        let summary = make(&[("model_version_tag", "v1.2.3")]);
+        assert!(
+            !summary.empty,
+            "metadata-only changes must appear in the overview"
+        );
+        assert_eq!(summary.changed, 0);
+        let notes = summary.meta_notes;
         assert!(
             notes
                 .iter()
@@ -2549,23 +2811,5 @@ mod tests {
             attribute_kind(&AttributeValue::Unknown { raw_type: 99 }),
             "unknown"
         );
-    }
-
-    #[test]
-    fn value_kind_labels_are_distinct() {
-        let labels: Vec<String> = [
-            ValueKind::Empty,
-            ValueKind::Initializer,
-            ValueKind::GraphInput,
-            ValueKind::OuterScope,
-            ValueKind::Produced(NodeId(3)),
-            ValueKind::Missing,
-        ]
-        .into_iter()
-        .map(value_kind_label)
-        .collect();
-        let unique: HashSet<&String> = labels.iter().collect();
-        assert_eq!(unique.len(), labels.len(), "{labels:?}");
-        assert_eq!(labels[4], "producer n3");
     }
 }

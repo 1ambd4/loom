@@ -331,13 +331,23 @@ export interface AttrChangeView {
 
 /** 一个输入槽位的变化。 */
 export interface InputChangeView {
-  /** 槽位号。 */
+  /** 原始槽位号（从 0 开始）。 */
   slot: number;
-  /** 左侧来源种类描述，例如 `producer n12` / `graph input` / `constant` / `none`。 */
-  left: string | null;
-  /** 右侧来源种类描述。 */
-  right: string | null;
+  left: ValueSourceView | null;
+  right: ValueSourceView | null;
 }
+
+export type ValueSourceView =
+  | {
+      kind: "graph_input" | "initializer" | "outer_scope" | "missing";
+      name: string;
+    }
+  | {
+      kind: "produced";
+      name: string;
+      node: string;
+      output_slot: number | null;
+    };
 
 /** 一对配对节点的变化详情。 */
 export interface NodeChangeView {
@@ -373,6 +383,10 @@ export interface PortChangeView {
   left: string | null;
   /** 右侧类型。 */
   right: string | null;
+  source: {
+    left: ValueSourceView | null;
+    right: ValueSourceView | null;
+  } | null;
 }
 
 /**
@@ -394,8 +408,10 @@ export interface DiffSummary {
   removed_values: number;
   /** 只在右侧的伪节点数。 */
   added_values: number;
-  /** 是否没有任何结构差异。 */
+  /** 比较范围内没有检测到差异，也没有未验证的项目。 */
   empty: boolean;
+  /** 两侧主图中会影响比较的结构问题总数。 */
+  graph_issues: number;
   /** 图输入变化。 */
   inputs: PortChangeView[];
   /** 图输出变化。 */

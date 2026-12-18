@@ -8,6 +8,7 @@ import {
   Minus,
   Pencil,
   Plus,
+  TriangleAlert,
 } from "lucide-react";
 
 import { DetailGroup } from "@/components/panels/DetailGroup";
@@ -18,6 +19,7 @@ import type {
   NodeKind,
   PortChangeView,
   DiffSummary,
+  ValueSourceView,
   WeightConsumerView,
   WeightDiffView,
   WeightTensorView,
@@ -83,6 +85,13 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
     expandedWeightId,
     className,
   } = props;
+  const verifiedWeights = weights.filter(
+    (weight) => weight.verification === "verified",
+  );
+  const unverifiedWeights = weights.filter(
+    (weight) => weight.verification === "unverified",
+  );
+  const portCount = summary.inputs.length + summary.outputs.length;
   // 别在这里判断「什么算算子」：`kind` 是后端给的，这里只按它分组。
   const groups = [
     { tone: "added", nodes: added },
@@ -107,6 +116,9 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
             </div>
           ) : (
             <>
+              <p className="mb-1.5 text-xs font-medium">
+                {diff.operatorStructure}
+              </p>
               <div className="grid grid-cols-4 divide-x divide-border rounded-md border border-border bg-card py-2.5">
                 <Stat
                   label={diff.changed}
@@ -121,6 +133,11 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
                 />
                 <Stat label={diff.same} value={summary.same} tone="same" />
               </div>
+              {summary.graph_issues > 0 && (
+                <p role="note" className="mt-2 text-xs text-warning">
+                  {diff.graphIssues(summary.graph_issues)}
+                </p>
+              )}
               {(summary.added_values > 0 || summary.removed_values > 0) && (
                 <p className="mt-2 rounded-md bg-surface-muted px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
                   {diff.valueChanges}
@@ -138,10 +155,24 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
           )}
         </section>
 
-        {weights.length > 0 && (
-          <DetailGroup title={diff.weights} count={weights.length}>
+        {verifiedWeights.length > 0 && (
+          <DetailGroup title={diff.weights} count={verifiedWeights.length}>
             <WeightDiffList
-              weights={weights}
+              weights={verifiedWeights}
+              selectedId={expandedWeightId}
+              onSelect={onSelectWeight}
+              onSelectConsumer={onSelectConsumer}
+            />
+          </DetailGroup>
+        )}
+
+        {unverifiedWeights.length > 0 && (
+          <DetailGroup
+            title={diff.unverifiedWeights}
+            count={unverifiedWeights.length}
+          >
+            <WeightDiffList
+              weights={unverifiedWeights}
               selectedId={expandedWeightId}
               onSelect={onSelectWeight}
               onSelectConsumer={onSelectConsumer}
@@ -165,16 +196,21 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
         )}
 
         {(summary.inputs.length > 0 || summary.outputs.length > 0) && (
-          <DetailGroup
-            title={diff.graphPorts}
-            count={summary.inputs.length + summary.outputs.length}
-          >
+          <DetailGroup title={diff.graphPorts} count={portCount}>
             <ul className="space-y-1.5">
               {summary.inputs.map((port) => (
-                <PortLine key={`in:${port.name}`} port={port} />
+                <PortLine
+                  key={`in:${port.name}`}
+                  port={port}
+                  kind={diff.graphInput}
+                />
               ))}
               {summary.outputs.map((port) => (
-                <PortLine key={`out:${port.name}`} port={port} />
+                <PortLine
+                  key={`out:${port.name}`}
+                  port={port}
+                  kind={diff.graphOutput}
+                />
               ))}
             </ul>
           </DetailGroup>
@@ -286,9 +322,14 @@ function WeightDiffList(props: {
               onClick={() => onSelect?.(weight.id)}
               title={`${weight.name} · ${statusLabel} · ${shape}`}
             >
-              <span className={`diff-${weight.status}`}>
+              {weight.verification === "unverified" ? (
+                <TriangleAlert
+                  className="size-4 shrink-0 text-warning"
+                  aria-hidden
+                />
+              ) : (
                 <DiffMark tone={weight.status} />
-              </span>
+              )}
               <span
                 className="min-w-0 flex-1 truncate font-mono text-xs"
                 title={weight.name}
@@ -463,16 +504,63 @@ function SideNodeSection(props: {
   );
 }
 
-function PortLine(props: { port: PortChangeView }): JSX.Element {
+function PortLine(props: { port: PortChangeView; kind: string }): JSX.Element {
   const { diff } = useMessages();
-  const { port } = props;
+  const { port, kind } = props;
   return (
     <li className="text-xs">
-      <p className="truncate font-mono text-foreground">{port.name}</p>
-      <p className="font-mono text-[11px] text-muted-foreground">
-        {port.left ?? diff.none} → {port.right ?? diff.none}
+      <p className="break-all">
+        <span className="mr-1.5 text-muted-foreground">{kind}</span>
+        <span className="font-mono text-foreground">{port.name}</span>
       </p>
+      {(port.left !== port.right || !port.source) && (
+        <p className="font-mono text-[11px] text-muted-foreground">
+          {port.left ?? diff.none} → {port.right ?? diff.none}
+        </p>
+      )}
+      {port.source && <SourceLine label={diff.portSource} {...port.source} />}
     </li>
+  );
+}
+
+function sourceLabel(
+  source: ValueSourceView | null,
+  diff: Messages["diff"],
+): string {
+  if (!source) return diff.none;
+  if (source.kind === "produced") {
+    const slot =
+      source.output_slot === null
+        ? ""
+        : ` · ${diff.outputSlot(source.output_slot + 1)}`;
+    return `${source.node}${slot}: ${source.name}`;
+  }
+  const kind = {
+    graph_input: diff.graphInput,
+    initializer: diff.initializer,
+    outer_scope: diff.outerScope,
+    missing: diff.missingSource,
+  }[source.kind];
+  return `${kind}: ${source.name}`;
+}
+
+function SourceLine({
+  label,
+  left,
+  right,
+}: {
+  label: string;
+  left: ValueSourceView | null;
+  right: ValueSourceView | null;
+}): JSX.Element {
+  const { diff } = useMessages();
+  return (
+    <span className="block text-[11px] text-muted-foreground">
+      <span className="mr-1.5 font-medium">{label}</span>
+      <span className="font-mono [overflow-wrap:anywhere]">
+        {sourceLabel(left, diff)} → {sourceLabel(right, diff)}
+      </span>
+    </span>
   );
 }
 
@@ -530,6 +618,18 @@ function ChangeLine(props: {
         {change.inputs.length > 0 &&
           ` · ${diff.inputChanges(change.inputs.length)}`}
       </p>
+      {change.inputs.length > 0 && (
+        <span className="ml-6 mt-1 block space-y-1">
+          {change.inputs.map(({ slot, left, right }) => (
+            <SourceLine
+              key={slot}
+              label={diff.inputSlot(slot + 1)}
+              left={left}
+              right={right}
+            />
+          ))}
+        </span>
+      )}
     </button>
   );
 }

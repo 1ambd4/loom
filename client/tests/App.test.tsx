@@ -172,6 +172,7 @@ function fakeDiffView(): DiffView {
       removed_values: 0,
       added_values: 0,
       empty: false,
+      graph_issues: 0,
       inputs: [],
       outputs: [],
       meta_notes: [],
