@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import { FileUp, GitCompareArrows, TriangleAlert, X } from "lucide-react";
 
 import { classifyModelDrop } from "@/lib/modelDrop";
@@ -14,6 +15,7 @@ export function ModelDropOverlay({
   state: ModelDropState;
   onDismissError: () => void;
 }): JSX.Element | null {
+  const { drop } = useMessages();
   if (state.active) {
     const intent = classifyModelDrop(state.paths);
     const invalid = intent.kind === "invalid";
@@ -42,18 +44,14 @@ export function ModelDropOverlay({
             )}
           </span>
           <h2 className="text-xl font-semibold tracking-tight">
-            {invalid
-              ? "无法接收这些文件"
-              : comparing
-                ? "松开以对比两个模型"
-                : "松开以打开模型"}
+            {invalid ? drop.invalid : comparing ? drop.compare : drop.open}
           </h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
             {invalid
-              ? intent.message
+              ? drop[intent.reason]
               : comparing
-                ? "将按拖入顺序作为 A、B 两侧进行比较。"
-                : "模型会在本地只读解析。"}
+                ? drop.compareHint
+                : drop.openHint}
           </p>
           {state.paths.length > 0 && (
             <div className="mt-5 flex max-w-full flex-wrap justify-center gap-2">
@@ -84,14 +82,14 @@ export function ModelDropOverlay({
           aria-hidden
         />
         <div className="min-w-0 flex-1">
-          <p className="font-medium text-foreground">无法打开拖入的文件</p>
+          <p className="font-medium text-foreground">{drop.openFailed}</p>
           <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-            {state.error}
+            {drop[state.error]}
           </p>
         </div>
         <button
           type="button"
-          aria-label="关闭拖放提示"
+          aria-label={drop.dismiss}
           onClick={onDismissError}
           className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >

@@ -1,3 +1,5 @@
+import { useMessages } from "@/lib/i18n";
+import type { Messages } from "@/lib/messages/zh";
 import { Fragment } from "react";
 import {
   ArrowRight,
@@ -11,7 +13,7 @@ import {
 import { DetailGroup } from "@/components/panels/DetailGroup";
 import { cn } from "@/lib/utils";
 import type {
-  MatchKind,
+  MetaNote,
   NodeChangeView,
   NodeKind,
   PortChangeView,
@@ -21,14 +23,6 @@ import type {
   WeightTensorView,
 } from "@/types/loom";
 
-/** 配对方式 → 中文说明（悬停提示用）。 */
-const MATCH_LABEL: Record<MatchKind, string> = {
-  anchor: "图输入/输出同名配对",
-  exact: "输入子树完全同构",
-  local: "算子与属性相同、拓扑变化",
-  op_type: "同算子类型兜底配对",
-};
-
 /** 只在图的一侧存在的节点（新增或删除）。 */
 export interface SideNode {
   id: string;
@@ -36,7 +30,7 @@ export interface SideNode {
   /**
    * 节点角色。
    *
-   * 算子节点与伪节点（图输入 / 输出 / 权重）要分开列：它们对面那组计数
+   * 算子节点与伪节点({diff.valueTypes})要分开列：它们对面那组计数
    * 本来就是分开的（`added` vs `added_values`），列表混在一起读起来
    * 就成了「新增 6，点开却是 18 条」。
    */
@@ -75,6 +69,7 @@ export interface DiffSummaryPanelProps {
  * 「确认了没有 added」本身是信息。
  */
 export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
+  const { diff } = useMessages();
   const {
     summary,
     changes,
@@ -90,8 +85,8 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
   } = props;
   // 别在这里判断「什么算算子」：`kind` 是后端给的，这里只按它分组。
   const groups = [
-    { tone: "added", label: "新增", nodes: added },
-    { tone: "removed", label: "删除", nodes: removed },
+    { tone: "added", nodes: added },
+    { tone: "removed", nodes: removed },
   ] as const;
   return (
     <div className={cn("flex h-full min-h-0 flex-col", className)}>
@@ -101,33 +96,42 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
             <span className="flex size-8 items-center justify-center rounded-md bg-info-subtle text-info">
               <Columns2 className="size-[18px]" />
             </span>
-            对比概览
+            {diff.overview}
           </h2>
           {summary.empty ? (
             <div className="flex items-center gap-2 rounded-lg bg-success-subtle px-3 py-2">
               <CheckCircle2 className="size-4 shrink-0 text-success" />
               <p className="text-xs font-medium text-foreground">
-                两张图结构完全一致
+                {diff.identical}
               </p>
             </div>
           ) : (
             <>
               <div className="grid grid-cols-4 divide-x divide-border rounded-md border border-border bg-card py-2.5">
-                <Stat label="变化" value={summary.changed} tone="changed" />
-                <Stat label="新增" value={summary.added} tone="added" />
-                <Stat label="删除" value={summary.removed} tone="removed" />
-                <Stat label="相同" value={summary.same} tone="same" />
+                <Stat
+                  label={diff.changed}
+                  value={summary.changed}
+                  tone="changed"
+                />
+                <Stat label={diff.added} value={summary.added} tone="added" />
+                <Stat
+                  label={diff.removed}
+                  value={summary.removed}
+                  tone="removed"
+                />
+                <Stat label={diff.same} value={summary.same} tone="same" />
               </div>
               {(summary.added_values > 0 || summary.removed_values > 0) && (
                 <p className="mt-2 rounded-md bg-surface-muted px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                  另有值节点变化：
+                  {diff.valueChanges}
                   {summary.removed_values > 0 &&
-                    `删除 ${summary.removed_values}`}
+                    `${diff.removed} ${summary.removed_values}`}
                   {summary.removed_values > 0 &&
                     summary.added_values > 0 &&
                     " · "}
-                  {summary.added_values > 0 && `新增 ${summary.added_values}`}
-                  <span className="ml-1">（图输入 / 输出 / 权重）</span>
+                  {summary.added_values > 0 &&
+                    `${diff.added} ${summary.added_values}`}
+                  <span className="ml-1">({diff.valueTypes})</span>
                 </p>
               )}
             </>
@@ -135,7 +139,7 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
         </section>
 
         {weights.length > 0 && (
-          <DetailGroup title="权重变化" count={weights.length}>
+          <DetailGroup title={diff.weights} count={weights.length}>
             <WeightDiffList
               weights={weights}
               selectedId={expandedWeightId}
@@ -146,14 +150,14 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
         )}
 
         {summary.meta_notes.length > 0 && (
-          <DetailGroup title="模型信息差异" count={summary.meta_notes.length}>
+          <DetailGroup title={diff.metadata} count={summary.meta_notes.length}>
             <ul className="space-y-1">
               {summary.meta_notes.map((note, index) => (
                 <li
                   key={index}
                   className="break-words text-xs text-muted-foreground"
                 >
-                  {note}
+                  {formatMetaNote(note, diff)}
                 </li>
               ))}
             </ul>
@@ -162,7 +166,7 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
 
         {(summary.inputs.length > 0 || summary.outputs.length > 0) && (
           <DetailGroup
-            title="图输入 / 输出"
+            title={diff.graphPorts}
             count={summary.inputs.length + summary.outputs.length}
           >
             <ul className="space-y-1.5">
@@ -176,9 +180,11 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
           </DetailGroup>
         )}
 
-        <DetailGroup title="节点变化" count={changes.length}>
+        <DetailGroup title={diff.nodeChanges} count={changes.length}>
           {changes.length === 0 ? (
-            <p className="text-xs text-muted-foreground">没有变化的节点</p>
+            <p className="text-xs text-muted-foreground">
+              {diff.noNodeChanges}
+            </p>
           ) : (
             <ul className="space-y-1">
               {changes.map((change) => (
@@ -194,18 +200,18 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
           )}
         </DetailGroup>
 
-        {groups.map(({ tone, label, nodes }) => (
+        {groups.map(({ tone, nodes }) => (
           <Fragment key={tone}>
             <SideNodeSection
-              title={label + "节点"}
+              title={tone === "added" ? diff.addedNodes : diff.removedNodes}
               nodes={nodes.filter((n) => n.kind === "operator")}
               tone={tone}
               selectedId={selectedId}
               onSelect={onSelectChange}
             />
             <SideNodeSection
-              title={label + "值节点"}
-              subtitle="图输入 / 输出 / 权重"
+              title={tone === "added" ? diff.addedValues : diff.removedValues}
+              subtitle={diff.valueTypes}
               nodes={nodes.filter((n) => n.kind !== "operator")}
               tone={tone}
               selectedId={selectedId}
@@ -218,22 +224,38 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
   );
 }
 
-const WEIGHT_STATUS_LABEL = {
-  added: "新增权重",
-  removed: "删除权重",
-  changed: "权重变化",
-} as const;
+function formatMetaNote(note: MetaNote, diff: Messages["diff"]): string {
+  const { kind, name, left, right } = note;
+  const field =
+    kind === "ir_version"
+      ? diff.irVersion
+      : kind === "opset"
+        ? diff.opsetVersion
+        : kind;
+  const fieldName = kind === "opset" ? diff.opset : field;
+  if (left === null)
+    return right === null ? "" : diff.metadataRight(fieldName, name, right);
+  if (right === null) return diff.metadataLeft(fieldName, name, left);
+  return diff.metadataChanged(field, name, left, right);
+}
 
 function weightShape(weight: WeightTensorView | null): string {
   if (weight === null) return "";
   return `${weight.dataType}[${weight.dims.join(", ")}]`;
 }
 
-function weightStatusLabel(weight: WeightDiffView): string {
+function weightStatusLabel(
+  weight: WeightDiffView,
+  diff: Messages["diff"],
+): string {
   if (weight.status === "changed" && weight.verification === "unverified") {
-    return "内容未验证";
+    return diff.unverified;
   }
-  return WEIGHT_STATUS_LABEL[weight.status];
+  return {
+    added: diff.addedWeight,
+    removed: diff.removedWeight,
+    changed: diff.changedWeight,
+  }[weight.status];
 }
 
 /** The calculation graph stays readable; parameter changes live here instead. */
@@ -243,12 +265,13 @@ function WeightDiffList(props: {
   onSelect?: (id: string) => void;
   onSelectConsumer?: (id: string) => void;
 }): JSX.Element {
+  const { diff } = useMessages();
   const { weights, selectedId, onSelect, onSelectConsumer } = props;
   return (
     <ul className="space-y-1">
       {weights.map((weight) => {
         const shape = weightShape(weight.left) || weightShape(weight.right);
-        const statusLabel = weightStatusLabel(weight);
+        const statusLabel = weightStatusLabel(weight, diff);
         const expanded = selectedId === weight.id;
         return (
           <li
@@ -280,16 +303,20 @@ function WeightDiffList(props: {
               <div className="space-y-2 border-t border-border/70 bg-surface-muted px-3 py-2 text-[11px]">
                 {weight.verification === "unverified" && (
                   <p role="note" className="text-warning">
-                    无法读取或解码完整权重内容，已按潜在变化列出。
+                    {diff.unverifiedHint}
                   </p>
                 )}
-                {weight.left && <WeightSide label="左" tensor={weight.left} />}
+                {weight.left && (
+                  <WeightSide label={diff.left} tensor={weight.left} />
+                )}
                 {weight.right && (
-                  <WeightSide label="右" tensor={weight.right} />
+                  <WeightSide label={diff.right} tensor={weight.right} />
                 )}
                 {weight.consumers.length > 0 && (
                   <div>
-                    <p className="mb-1 text-muted-foreground">消费算子</p>
+                    <p className="mb-1 text-muted-foreground">
+                      {diff.consumers}
+                    </p>
                     <div className="flex flex-wrap gap-1">
                       {weight.consumers.map((consumer) => (
                         <ConsumerButton
@@ -317,6 +344,7 @@ function WeightSide({
   label: string;
   tensor: WeightTensorView;
 }): JSX.Element {
+  const { diff } = useMessages();
   return (
     <div>
       <p className="break-words font-mono text-foreground">
@@ -325,12 +353,12 @@ function WeightSide({
       </p>
       {tensor.preview !== null && tensor.preview.length > 0 && (
         <p className="mt-0.5 break-all font-mono text-muted-foreground">
-          数值 [ {tensor.preview.join(", ")}
+          {diff.values} [ {tensor.preview.join(", ")}
           {tensor.hasMore ? ", …" : ""} ]
         </p>
       )}
       {tensor.preview === null && (
-        <p className="mt-0.5 text-muted-foreground">未预览内联数值</p>
+        <p className="mt-0.5 text-muted-foreground">{diff.noInlineValues}</p>
       )}
     </div>
   );
@@ -340,13 +368,14 @@ function ConsumerButton(props: {
   consumer: WeightConsumerView;
   onSelect?: (id: string) => void;
 }): JSX.Element {
+  const { diff } = useMessages();
   const { consumer, onSelect } = props;
   return (
     <button
       type="button"
       onClick={() => onSelect?.(consumer.node_id)}
       className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      title={`在主图中定位 ${consumer.op_type}`}
+      title={diff.locateOperator(consumer.op_type)}
     >
       {consumer.op_type}
       <ArrowRight className="size-3" aria-hidden="true" />
@@ -404,6 +433,7 @@ function SideNodeSection(props: {
   tone: "added" | "removed";
   onSelect?: (id: string) => void;
 }): JSX.Element | null {
+  const { diff } = useMessages();
   const { title, subtitle, nodes, tone, onSelect } = props;
   if (!nodes.length) return null;
   return (
@@ -421,7 +451,7 @@ function SideNodeSection(props: {
                   : "aria-[current=true]:bg-danger-subtle",
               )}
               onClick={() => onSelect?.(node.id)}
-              title={`定位到 ${node.label}`}
+              title={diff.locateNode(node.label)}
             >
               <DiffMark tone={tone} />
               <span className="truncate">{node.label}</span>
@@ -434,12 +464,13 @@ function SideNodeSection(props: {
 }
 
 function PortLine(props: { port: PortChangeView }): JSX.Element {
+  const { diff } = useMessages();
   const { port } = props;
   return (
     <li className="text-xs">
       <p className="truncate font-mono text-foreground">{port.name}</p>
       <p className="font-mono text-[11px] text-muted-foreground">
-        {port.left ?? "（无）"} → {port.right ?? "（无）"}
+        {port.left ?? diff.none} → {port.right ?? diff.none}
       </p>
     </li>
   );
@@ -466,6 +497,7 @@ function ChangeLine(props: {
   change: NodeChangeView;
   onSelect?: (id: string) => void;
 }): JSX.Element {
+  const { diff } = useMessages();
   const { change, onSelect } = props;
   const boundary = onSelect ? "w-full" : undefined;
 
@@ -479,7 +511,7 @@ function ChangeLine(props: {
       )}
       aria-current={props.selected}
       onClick={() => onSelect?.(change.id)}
-      title={MATCH_LABEL[change.method]}
+      title={diff[change.method]}
     >
       <p className="flex items-center gap-2 font-mono text-xs text-foreground">
         <DiffMark tone="changed" />
@@ -492,10 +524,11 @@ function ChangeLine(props: {
         )}
       </p>
       <p className="ml-6 mt-1 text-[11px] text-muted-foreground">
-        配对：{MATCH_LABEL[change.method]}
+        {diff.match} {diff[change.method]}
         {change.attributes.length > 0 &&
-          ` · ${change.attributes.length} 个属性变化`}
-        {change.inputs.length > 0 && ` · ${change.inputs.length} 个输入变化`}
+          ` · ${diff.attributeChanges(change.attributes.length)}`}
+        {change.inputs.length > 0 &&
+          ` · ${diff.inputChanges(change.inputs.length)}`}
       </p>
     </button>
   );

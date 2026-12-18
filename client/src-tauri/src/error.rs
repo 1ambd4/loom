@@ -12,7 +12,10 @@ use serde::Serialize;
 pub struct CommandError {
     /// 机器可读的种类：`io` / `parse` / `malformed` / `internal`。
     pub kind: String,
-    /// 人读的消息（已经是中文）。
+    /// Optional message code for localized UI copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    /// Original diagnostic detail from the backend or platform.
     pub message: String,
 }
 
@@ -21,12 +24,24 @@ impl CommandError {
     pub fn new(kind: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
+            code: None,
             message: message.into(),
         }
     }
 
+    pub fn with_code(
+        kind: impl Into<String>,
+        code: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::new(kind, detail)
+        }
+    }
+
     fn io(source: &std::io::Error) -> Self {
-        Self::new("io", format!("读写文件失败：{source}"))
+        Self::new("io", source.to_string())
     }
 }
 

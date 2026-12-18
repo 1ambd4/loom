@@ -378,7 +378,14 @@ export interface DiffSummary {
   /** 图输出变化。 */
   outputs: PortChangeView[];
   /** 左右模型元信息里值得提醒的差异（例如 opset 版本不同）。 */
-  meta_notes: string[];
+  meta_notes: MetaNote[];
+}
+
+export interface MetaNote {
+  kind: "ir_version" | "opset" | "model_version" | "metadata_props";
+  name: string | null;
+  left: string | null;
+  right: string | null;
 }
 
 /** 双模型对比的完整视图。 */

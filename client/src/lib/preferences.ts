@@ -2,6 +2,25 @@ const SHOW_ATTRIBUTES_KEY = "loom-show-attributes";
 const SHOW_MINIMAP_KEY = "loom-show-minimap";
 const PROFILE_LABEL_COUNT_KEY = "loom-profile-label-count";
 const DEFAULT_PROFILE_LABEL_COUNT = 20;
+const LANGUAGE_KEY = "loom-language";
+
+export type Language = "zh-CN" | "en";
+
+export function readLanguage(): Language {
+  try {
+    return window.localStorage.getItem(LANGUAGE_KEY) === "en" ? "en" : "zh-CN";
+  } catch {
+    return "zh-CN";
+  }
+}
+
+export function storeLanguage(language: Language): void {
+  try {
+    window.localStorage.setItem(LANGUAGE_KEY, language);
+  } catch {
+    // The choice still applies for this session.
+  }
+}
 
 /** Attribute visibility is a presentation preference; the model data is unchanged. */
 export function readShowAttributes(): boolean {

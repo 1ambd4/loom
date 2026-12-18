@@ -60,9 +60,9 @@ use prost_reflect::DynamicMessage;
 use crate::category::category_for;
 use crate::dto::{
     AttrChangeView, AttrView, DiffStatus, DiffSummary, DiffView, GraphInfo, GraphPort, GraphStats,
-    GraphView, InputChangeView, IssueView, MatchKind, MetaPair, ModelMeta, NodeChangeView,
-    NodeDetail, NodeKind, OpsetView, PortChangeView, RenderEdge, RenderNode, TensorMetaView,
-    ValueRef, WeightDiffView,
+    GraphView, InputChangeView, IssueView, MatchKind, MetaNote, MetaNoteKind, MetaPair, ModelMeta,
+    NodeChangeView, NodeDetail, NodeKind, OpsetView, PortChangeView, RenderEdge, RenderNode,
+    TensorMetaView, ValueRef, WeightDiffView,
 };
 use crate::op_inputs::input_slot;
 use crate::Result;
@@ -1308,15 +1308,28 @@ fn count_operators(view: &GraphView, status: DiffStatus) -> usize {
         .count()
 }
 
-fn meta_notes(left: &Model, right: &Model) -> Vec<String> {
+fn meta_note<T: ToString + PartialEq>(
+    kind: MetaNoteKind,
+    name: Option<&str>,
+    left: Option<T>,
+    right: Option<T>,
+) -> Option<MetaNote> {
+    (left != right).then(|| MetaNote {
+        kind,
+        name: name.map(str::to_owned),
+        left: left.map(|value| value.to_string()),
+        right: right.map(|value| value.to_string()),
+    })
+}
+
+fn meta_notes(left: &Model, right: &Model) -> Vec<MetaNote> {
     let mut notes = Vec::new();
-    if left.ir_version() != right.ir_version() {
-        notes.push(format!(
-            "IR 版本不同：左 {} / 右 {}",
-            left.ir_version(),
-            right.ir_version()
-        ));
-    }
+    notes.extend(meta_note(
+        MetaNoteKind::IrVersion,
+        None,
+        Some(left.ir_version()),
+        Some(right.ir_version()),
+    ));
     let left_opsets: HashMap<String, i64> = left
         .opsets()
         .iter()
@@ -1331,22 +1344,19 @@ fn meta_notes(left: &Model, right: &Model) -> Vec<String> {
     domains.sort();
     domains.dedup();
     for domain in domains {
-        match (left_opsets.get(domain), right_opsets.get(domain)) {
-            (Some(a), Some(b)) if a != b => {
-                notes.push(format!("opset 版本不同：{domain} 左 {a} / 右 {b}"));
-            }
-            (Some(a), None) => notes.push(format!("opset 只在左侧：{domain} {a}")),
-            (None, Some(b)) => notes.push(format!("opset 只在右侧：{domain} {b}")),
-            _ => {}
-        }
-    }
-    if left.model_version() != right.model_version() {
-        notes.push(format!(
-            "model_version 不同：左 {} / 右 {}",
-            left.model_version(),
-            right.model_version()
+        notes.extend(meta_note(
+            MetaNoteKind::Opset,
+            Some(domain),
+            left_opsets.get(domain),
+            right_opsets.get(domain),
         ));
     }
+    notes.extend(meta_note(
+        MetaNoteKind::ModelVersion,
+        None,
+        Some(left.model_version()),
+        Some(right.model_version()),
+    ));
     // `metadata_props` 是放模型版本/来源这类自定义信息的标准位置（用户明确
     // 要求版本信息存这里），所以它属于「模型信息差异」，不能漏。
     // 按 key 建表比较，避免条目顺序不同产生假差异。
@@ -1368,14 +1378,12 @@ fn meta_notes(left: &Model, right: &Model) -> Vec<String> {
     metadata_keys.sort_unstable();
     metadata_keys.dedup();
     for key in metadata_keys {
-        match (left_metadata.get(key), right_metadata.get(key)) {
-            (Some(a), Some(b)) if a != b => {
-                notes.push(format!("metadata_props 不同：{key} 左 {a} / 右 {b}"));
-            }
-            (Some(a), None) => notes.push(format!("metadata_props 只在左侧：{key} {a}")),
-            (None, Some(b)) => notes.push(format!("metadata_props 只在右侧：{key} {b}")),
-            _ => {}
-        }
+        notes.extend(meta_note(
+            MetaNoteKind::MetadataProps,
+            Some(key),
+            left_metadata.get(key),
+            right_metadata.get(key),
+        ));
     }
     notes
 }
@@ -2479,9 +2487,12 @@ mod tests {
         // 只在左侧存在。
         let notes = make(&[("model_version_tag", "v1.2.3")]);
         assert!(
-            notes.iter().any(|note| note.contains("model_version_tag")
-                && note.contains("只在左侧")
-                && note.contains("v1.2.3")),
+            notes
+                .iter()
+                .any(|note| note.kind == MetaNoteKind::MetadataProps
+                    && note.name.as_deref() == Some("model_version_tag")
+                    && note.left.as_deref() == Some("v1.2.3")
+                    && note.right.is_none()),
             "{notes:?}"
         );
 
@@ -2500,10 +2511,12 @@ mod tests {
             .summary
             .meta_notes;
         assert!(
-            notes.iter().any(|note| note.contains("不同")
-                && note.contains("model_version_tag")
-                && note.contains("v1.2.3")
-                && note.contains("v1.2.4")),
+            notes
+                .iter()
+                .any(|note| note.kind == MetaNoteKind::MetadataProps
+                    && note.name.as_deref() == Some("model_version_tag")
+                    && note.left.as_deref() == Some("v1.2.3")
+                    && note.right.as_deref() == Some("v1.2.4")),
             "{notes:?}"
         );
 

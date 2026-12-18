@@ -1,10 +1,10 @@
 # Loom
 
-桌面端 ONNX 模型查看与对比工具。
+A desktop app for viewing and comparing ONNX models.
 
-## 运行
+## Development
 
-需要 Rust 1.92+、Node.js 22.12+、pnpm 12.29，以及 Tauri 2。
+You'll need Rust 1.92 or later, Node.js 22.12 or later, pnpm 12.29, and Tauri 2.
 
 ```sh
 cd client
@@ -12,16 +12,14 @@ pnpm install
 pnpm dev
 ```
 
-## 开发
-
-在仓库根目录运行 Rust 测试和格式检查：
+Run the Rust tests and formatting check from the repository root:
 
 ```sh
 cargo test --workspace
 cargo +stable fmt --all -- --check
 ```
 
-在 `client/` 运行前端检查、测试和构建：
+From `client/`, type-check, test, and build the frontend:
 
 ```sh
 pnpm typecheck
@@ -29,12 +27,12 @@ pnpm test:unit
 pnpm build
 ```
 
-本地未配置 updater 签名私钥时，直接 `pnpm build` 会在签名阶段失败；需要本地打包请跳过签名：
+If you haven't configured a private signing key for the updater, `pnpm build` will fail at the signing step. To package the app locally, skip signing:
 
 ```sh
 pnpm tauri build --no-sign
 ```
 
-## 致谢
+## Credits
 
-计算图布局使用了 [Netron](https://github.com/lutzroeder/netron) 的 grapher，感谢 Netron 项目及其贡献者。
+Loom uses [Netron](https://github.com/lutzroeder/netron)'s grapher to lay out computation graphs. Thanks to the Netron project and its contributors.

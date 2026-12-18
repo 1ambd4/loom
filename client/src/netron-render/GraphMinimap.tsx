@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Map as MapIcon } from "lucide-react";
 
@@ -27,6 +28,7 @@ export function GraphMinimap({
   selectedId,
   onNavigate,
 }: GraphMinimapProps): JSX.Element | null {
+  const { graph } = useMessages();
   const [snapshot, setSnapshot] = useState<ViewportSnapshot | null>(() =>
     handle.getViewportSnapshot(),
   );
@@ -169,11 +171,11 @@ export function GraphMinimap({
   };
 
   return (
-    <aside className="graph-minimap" aria-label="图缩略图">
+    <aside className="graph-minimap" aria-label={graph.minimapLabel}>
       <div className="graph-minimap-header">
         <span className="graph-minimap-title">
           <MapIcon aria-hidden />
-          缩略图
+          {graph.minimap}
         </span>
         <span className="graph-minimap-scale">
           {Math.round(snapshot.scale * 100)}%
@@ -182,8 +184,8 @@ export function GraphMinimap({
       <button
         type="button"
         className="graph-minimap-surface"
-        aria-label="图缩略图导航，点击、拖动或使用方向键移动视图"
-        title="点击或拖动以定位"
+        aria-label={graph.minimapNavigation}
+        title={graph.minimapHint}
         onKeyDown={keyboardNavigate}
         onPointerDown={(event) => {
           if (event.button !== 0) return;

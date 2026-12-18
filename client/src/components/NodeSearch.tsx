@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import {
   useEffect,
   useImperativeHandle,
@@ -26,6 +27,7 @@ export function NodeSearch({
   onSelect,
   setSidebarOpen,
 }: Props) {
+  const { graph } = useMessages();
   const input = useRef<HTMLInputElement>(null);
   const current = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -100,8 +102,8 @@ export function NodeSearch({
           <input
             autoFocus
             ref={input}
-            aria-label="搜索节点名称"
-            placeholder="搜索节点名称"
+            aria-label={graph.searchName}
+            placeholder={graph.searchName}
             className="min-w-0 flex-1 bg-transparent outline-none"
             value={query}
             onChange={(event) => {
@@ -128,8 +130,8 @@ export function NodeSearch({
           )}
         </label>
         <button
-          aria-label="关闭搜索"
-          title="关闭搜索 (Esc)"
+          aria-label={graph.closeSearch}
+          title={`${graph.closeSearch} (Esc)`}
           onClick={() => setOpen(false)}
           className="rounded-sm p-1.5 text-muted-foreground hover:bg-surface-hover hover:text-foreground"
         >
@@ -137,7 +139,7 @@ export function NodeSearch({
         </button>
       </div>
       {term && !matches.length && (
-        <p className="p-2 text-muted-foreground">未找到匹配的节点</p>
+        <p className="p-2 text-muted-foreground">{graph.noResults}</p>
       )}
       {matches.length > 0 && (
         <div className="mt-2 overflow-y-auto">
@@ -163,13 +165,13 @@ export function NodeSearch({
       {matches.length > PAGE_SIZE && (
         <div className="flex justify-between pt-1">
           <button disabled={!start} onClick={() => setIndex(start - PAGE_SIZE)}>
-            上一页
+            {graph.previous}
           </button>
           <button
             disabled={start + PAGE_SIZE >= matches.length}
             onClick={() => setIndex(start + PAGE_SIZE)}
           >
-            下一页
+            {graph.next}
           </button>
         </div>
       )}

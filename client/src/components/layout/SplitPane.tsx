@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 
@@ -62,6 +63,7 @@ interface DragState {
  *   事件只会在分隔条上触发，宽度仍可通过键盘调整。
  */
 export function SplitPane(props: SplitPaneProps): JSX.Element {
+  const { graph } = useMessages();
   const {
     left,
     right,
@@ -170,7 +172,7 @@ export function SplitPane(props: SplitPaneProps): JSX.Element {
       aria-valuenow={Math.round(width)}
       aria-valuemin={minRightWidth}
       aria-valuemax={maxRightWidth}
-      aria-label="调整分栏宽度"
+      aria-label={graph.resizePanes}
       tabIndex={0}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

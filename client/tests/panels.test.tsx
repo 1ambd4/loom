@@ -522,7 +522,7 @@ describe("DiffSummaryPanel", () => {
   it("展示模型元信息差异", () => {
     render(
       <DiffSummaryPanel
-        summary={summary({ meta_notes: ["opset 版本不同：17 → 18"] })}
+        summary={summary({ meta_notes: [{ kind: "opset", name: "ai.onnx", left: "17", right: "18" }] })}
         changes={[]}
       />,
     );
@@ -533,7 +533,7 @@ describe("DiffSummaryPanel", () => {
     const onSelect = vi.fn();
     render(
       <DiffSummaryPanel
-        summary={summary({ meta_notes: ["opset 版本不同：17 → 18"] })}
+        summary={summary({ meta_notes: [{ kind: "opset", name: "ai.onnx", left: "17", right: "18" }] })}
         changes={[change({ id: "n7" })]}
         added={[{ id: "a3", label: "Concat", kind: "operator" }]}
         weights={[

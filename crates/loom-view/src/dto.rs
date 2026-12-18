@@ -445,7 +445,25 @@ pub struct DiffSummary {
     /// 图输出变化。
     pub outputs: Vec<PortChangeView>,
     /// 左右模型元信息里值得提醒的差异（例如 opset 版本不同）。
-    pub meta_notes: Vec<String>,
+    pub meta_notes: Vec<MetaNote>,
+}
+
+/// Metadata differences carry raw values so the frontend can translate the message.
+#[derive(Debug, Clone, Serialize)]
+pub struct MetaNote {
+    pub kind: MetaNoteKind,
+    pub name: Option<String>,
+    pub left: Option<String>,
+    pub right: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetaNoteKind {
+    IrVersion,
+    Opset,
+    ModelVersion,
+    MetadataProps,
 }
 
 /// 双模型对比的完整视图。

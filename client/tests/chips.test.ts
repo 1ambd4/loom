@@ -121,7 +121,6 @@ describe("参数 chip", () => {
     });
     expect(rows[0].classList.contains("weight-changed")).toBe(false);
     expect(rows[1].classList.contains("weight-changed")).toBe(true);
-    expect(rows[1].querySelector("title")?.textContent).toContain("变化 · B");
     expect(rows[1].textContent).toContain("B");
     expect(rows[1].textContent).toContain("〈8〉");
     expect(rows[2].classList.contains("weight-changed")).toBe(false);

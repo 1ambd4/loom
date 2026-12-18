@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ function TimelineChart({
   onEvent,
   run,
 }: Props & { run?: TraceEvent }) {
+  const { timeline, profile: copy } = useMessages();
   const data = profile.loaded!.data;
   const analysis = profile.analysis!;
   const showRuns = !run && data.runs.length > 0;
@@ -74,7 +76,7 @@ function TimelineChart({
     for (const event of visible.slice(0, maxVisible)) {
       const key =
         event.cat === "Session" && !showRuns
-          ? "会话"
+          ? "session"
           : (event.pid ?? "?") + " / " + (event.tid ?? "?");
       const rows = groups.get(key) ?? [];
       const row = rows.find((entry) => entry.end <= event.ts);
@@ -264,20 +266,20 @@ function TimelineChart({
 
   return (
     <section
-      aria-label="执行时间线"
+      aria-label={timeline.title}
       className="flex h-[min(34%,15rem)] min-h-[7.5rem] shrink-0 flex-col border-t border-border bg-background"
     >
       <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-1">
-        <h2 className="text-xs font-semibold">执行时间线</h2>
+        <h2 className="text-xs font-semibold">{timeline.title}</h2>
         <span className="mr-auto text-[11px] text-muted-foreground">
-          {showRuns ? "点击一次推理查看事件" : "点击事件查看详情"}
+          {showRuns ? timeline.pickRun : timeline.pickEvent}
         </span>
         <Button
           type="button"
           variant="ghost"
           size="icon"
           className="size-6"
-          aria-label="缩小时间线"
+          aria-label={timeline.zoomOut}
           disabled={timelineWindow.factor === minZoom}
           onClick={() => zoom(0.5)}
         >
@@ -288,7 +290,7 @@ function TimelineChart({
           variant="ghost"
           size="icon"
           className="size-6"
-          aria-label="放大时间线"
+          aria-label={timeline.zoomIn}
           disabled={timelineWindow.factor === maxZoom}
           onClick={() => zoom(2)}
         >
@@ -299,7 +301,7 @@ function TimelineChart({
           variant="ghost"
           size="icon"
           className="size-6"
-          aria-label="重置时间线"
+          aria-label={timeline.reset}
           disabled={timelineWindow.factor === minZoom}
           onClick={() => updateWindow(() => ({ offset: 0, factor: minZoom }))}
         >
@@ -309,14 +311,16 @@ function TimelineChart({
       <div
         ref={viewportRef}
         role="group"
-        aria-label="时间线交互区域"
+        aria-label={timeline.plot}
         className={cn(
           "min-h-0 flex-1 overflow-auto",
           dragging && "select-none",
         )}
       >
         <div className="sticky top-0 z-[3] flex border-b border-border bg-surface text-[10px] text-muted-foreground">
-          <span className="w-28 shrink-0 px-2 py-1.5">进程 / 线程</span>
+          <span className="w-28 shrink-0 px-2 py-1.5">
+            {copy.processThread}
+          </span>
           <div
             ref={plotRef}
             data-testid="timeline-axis"
@@ -344,9 +348,9 @@ function TimelineChart({
           <div key={lane} className="flex border-b border-border">
             <div
               className="w-28 shrink-0 truncate px-2 py-2 font-mono text-[10px] text-muted-foreground"
-              title={lane}
+              title={lane === "session" ? timeline.session : lane}
             >
-              {lane}
+              {lane === "session" ? timeline.session : lane}
             </div>
             <div
               className={cn(
@@ -374,7 +378,7 @@ function TimelineChart({
                       ((event.ts + event.dur - startAt) / width) * 100,
                     );
                     const name = showRuns
-                      ? "推理 #" + runNumbers.get(event.id)
+                      ? copy.run(runNumbers.get(event.id)!)
                       : event.name;
                     const selected =
                       profile.eventId === event.id ||
@@ -386,7 +390,9 @@ function TimelineChart({
                         key={event.id}
                         type="button"
                         title={
-                          label + " · 开始 " + formatDuration(event.ts - start)
+                          label +
+                          " · " +
+                          timeline.eventStart(formatDuration(event.ts - start))
                         }
                         aria-label={label}
                         onClick={() =>
@@ -421,21 +427,18 @@ function TimelineChart({
           </div>
         ))}
         {!visible.length && (
-          <p className="p-3 text-xs text-muted-foreground">
-            当前时间窗口没有事件。
-          </p>
+          <p className="p-3 text-xs text-muted-foreground">{timeline.empty}</p>
         )}
         {visible.length > maxVisible && (
           <p className="px-3 py-2 text-xs text-muted-foreground">
-            显示当前窗口的前 {maxVisible.toLocaleString()}{" "}
-            个事件。可放大或移动时间窗口查看更多。
+            {timeline.visibleLimit(maxVisible)}
           </p>
         )}
       </div>
       {timelineWindow.factor > minZoom && (
         <input
           type="range"
-          aria-label="移动时间窗口"
+          aria-label={timeline.move}
           min={0}
           max={maxOffset}
           step="any"

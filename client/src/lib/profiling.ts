@@ -52,20 +52,27 @@ function traceId(value: unknown): TraceEvent["pid"] {
   return typeof value === "number" || typeof value === "string" ? value : null;
 }
 
+type ProfileErrorReason = "invalidJson" | "invalidTrace" | "noTimedEvents";
+
+export class ProfileError extends Error {
+  constructor(readonly reason: ProfileErrorReason) {
+    super(reason);
+  }
+}
+
 export function parseProfile(text: string): ProfileDocument {
   let root: unknown;
   try {
     root = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
-    throw new Error("无法解析 JSON。请选择 ORT 导出的 profile 文件。");
+    throw new ProfileError("invalidJson");
   }
   const raw = Array.isArray(root)
     ? root
     : isRecord(root) && Array.isArray(root.traceEvents)
       ? root.traceEvents
       : null;
-  if (!raw)
-    throw new Error("需要 ORT 事件数组或带有 traceEvents 的 JSON 文件。");
+  if (!raw) throw new ProfileError("invalidTrace");
 
   const events: TraceEvent[] = [];
   const runs: TraceEvent[] = [];
@@ -101,8 +108,7 @@ export function parseProfile(text: string): ProfileDocument {
     else if (event.cat === "Session") session.push(event);
     else events.push(event);
   }
-  if (start === Infinity)
-    throw new Error("记录中没有可读取的完整耗时事件（ph = X）。");
+  if (start === Infinity) throw new ProfileError("noTimedEvents");
   const byStart = (a: TraceEvent, b: TraceEvent) =>
     a.ts - b.ts || b.dur - a.dur || a.id - b.id;
   runs.sort(byStart);

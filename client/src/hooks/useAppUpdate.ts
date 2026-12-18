@@ -11,14 +11,9 @@ export interface AppUpdateController {
   installing: boolean;
   /** 0–100；总大小未知时为 `null`。 */
   progress: number | null;
-  error: string | null;
+  error: { cause: unknown } | null;
   check: (force: boolean) => Promise<AppUpdateCheckResult | null>;
   install: () => Promise<void>;
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return String(error);
 }
 
 /**
@@ -31,7 +26,7 @@ export function useAppUpdate(enabled: boolean): AppUpdateController {
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<AppUpdateController["error"]>(null);
 
   const mounted = useRef(true);
   const downloaded = useRef(0);
@@ -106,7 +101,7 @@ export function useAppUpdate(enabled: boolean): AppUpdateController {
         if (mounted.current) setResult(next);
         return next;
       } catch (cause) {
-        if (mounted.current) setError(errorMessage(cause));
+        if (mounted.current) setError({ cause });
         return null;
       } finally {
         if (mounted.current) setChecking(false);
@@ -127,7 +122,7 @@ export function useAppUpdate(enabled: boolean): AppUpdateController {
     } catch (cause) {
       if (mounted.current) {
         setInstalling(false);
-        setError(errorMessage(cause));
+        setError({ cause });
       }
     }
   }, []);

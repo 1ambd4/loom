@@ -11,7 +11,8 @@ const checkAppUpdate = vi.fn();
 const getAppUpdateState = vi.fn();
 const installAppUpdate = vi.fn();
 
-vi.mock("@/lib/api", () => ({
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/api")>(),
   checkAppUpdate: (...args: unknown[]) => checkAppUpdate(...args),
   getAppUpdateState: (...args: unknown[]) => getAppUpdateState(...args),
   installAppUpdate: (...args: unknown[]) => installAppUpdate(...args),
@@ -149,7 +150,7 @@ describe("SettingsMenu About", () => {
       status: "unsupported",
       available: false,
       version: null,
-      reason: "开发构建不支持应用内更新。",
+      reason: null,
     });
     renderMenu();
     const dialog = openSettings();

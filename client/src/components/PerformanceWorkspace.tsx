@@ -1,3 +1,4 @@
+import { useLanguage, useMessages } from "@/lib/i18n";
 import { useMemo, useState } from "react";
 import {
   Activity,
@@ -16,7 +17,6 @@ import {
   stringArg,
   type NodeProfile,
   type TraceEvent,
-  type UnlinkedReason,
 } from "@/lib/profiling";
 import type { ProfileState } from "@/lib/useProfile";
 import { cn } from "@/lib/utils";
@@ -35,6 +35,7 @@ export function ProfileControls({
   timeline: boolean;
   onToggleTimeline: () => void;
 }) {
+  const { profile: copy } = useMessages();
   const { loaded, runId, selectRun, busy, importFile } = profile;
   if (!loaded) return null;
   return (
@@ -48,7 +49,7 @@ export function ProfileControls({
       {loaded.data.runs.length > 0 && (
         <select
           className={inputClass}
-          aria-label="推理范围"
+          aria-label={copy.scope}
           value={runId ?? "all"}
           onChange={(event) =>
             selectRun(
@@ -56,10 +57,10 @@ export function ProfileControls({
             )
           }
         >
-          <option value="all">全部推理 · {loaded.data.runs.length} 次</option>
+          <option value="all">{copy.allRuns(loaded.data.runs.length)}</option>
           {loaded.data.runs.map((run, index) => (
             <option key={run.id} value={run.id}>
-              推理 #{index + 1} · {formatDuration(run.dur)}
+              {copy.run(index + 1)} · {formatDuration(run.dur)}
             </option>
           ))}
         </select>
@@ -72,7 +73,7 @@ export function ProfileControls({
         onClick={onToggleTimeline}
       >
         <Timer className="size-3.5" aria-hidden />
-        时间线
+        {copy.timeline}
       </Button>
       <Button
         type="button"
@@ -82,7 +83,7 @@ export function ProfileControls({
         onClick={importFile}
       >
         <FileUp className="size-3.5" aria-hidden />
-        {busy ? "导入中…" : "更换 Profile"}
+        {busy ? copy.importing : copy.replace}
       </Button>
     </div>
   );
@@ -101,11 +102,12 @@ export function ProfilePanel({
   onSelect,
   onDeselect,
 }: PanelProps) {
+  const { profile: copy } = useMessages();
   const { loaded, analysis, busy, importFile } = profile;
   if (!loaded || !analysis)
     return (
       <section
-        aria-label="导入性能记录"
+        aria-label={copy.importRegion}
         aria-busy={busy}
         className="min-h-0 flex-1 overflow-y-auto bg-surface-sidebar px-4 py-5"
       >
@@ -120,30 +122,30 @@ export function ProfilePanel({
                   ONNX Runtime
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  性能记录分析
+                  {copy.analysis}
                 </p>
               </div>
             </div>
 
             <h2 className="mt-5 text-lg font-semibold leading-7 tracking-tight">
-              把运行耗时映射到计算图
+              {copy.mapTimings}
             </h2>
 
             <div className="mt-5 overflow-hidden rounded-xl border border-border/80 bg-card shadow-card">
               <ProfileFeature
                 icon={<ListOrdered />}
-                title="热点排名"
-                description="按累计耗时找到瓶颈算子"
+                title={copy.ranking}
+                description={copy.rankingHint}
               />
               <ProfileFeature
                 icon={<Timer />}
-                title="调用与时间线"
-                description="查看每次推理与内核事件"
+                title={copy.callsAndTimeline}
+                description={copy.callsAndTimelineHint}
               />
               <ProfileFeature
                 icon={<LocateFixed />}
-                title="图上定位"
-                description="从排行跳转到对应计算节点"
+                title={copy.locate}
+                description={copy.locateHint}
               />
             </div>
 
@@ -155,7 +157,7 @@ export function ProfilePanel({
                 <div className="min-w-0">
                   <p className="text-xs font-medium">ORT Profile JSON</p>
                   <p className="mt-0.5 text-[10px] leading-4 text-muted-foreground">
-                    需由当前模型的运行记录生成
+                    {copy.recordSource}
                   </p>
                 </div>
               </div>
@@ -167,7 +169,7 @@ export function ProfilePanel({
                 onClick={importFile}
               >
                 <FileUp className="size-4" aria-hidden />
-                {busy ? "正在导入…" : "导入 Profile"}
+                {busy ? copy.importProgress : copy.import}
               </Button>
             </div>
 
@@ -176,7 +178,7 @@ export function ProfilePanel({
                 className="size-3.5 shrink-0 text-success"
                 aria-hidden
               />
-              记录只在本机读取，模型文件保持不变
+              {copy.localHint}
             </p>
           </div>
         </div>
@@ -214,14 +216,13 @@ function ProfileFeature({
   );
 }
 
-const matchReasons: Record<UnlinkedReason, string> = {
-  missing: "图中没有同名算子",
-  ambiguous: "名称对应多个算子",
-  op_mismatch: "同名算子的类型不同",
-};
 const pageSize = 50;
 
 function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
+  const {
+    language,
+    messages: { profile: copy },
+  } = useLanguage();
   const { analysis, loaded, runId, eventId, selectEvent, nodes } = profile;
   const data = analysis!;
   const document = loaded!.data;
@@ -258,15 +259,15 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
     return [
       ...data.unlinked.map(({ event, reason }) => ({
         event,
-        note: matchReasons[reason],
+        note: copy[reason],
       })),
       ...data.other.map((event) => ({
         event,
-        note: event.cat === "Session" ? "会话事件" : "非算子内核事件",
+        note: event.cat === "Session" ? copy.sessionEvent : copy.otherEvent,
       })),
-      ...session.map((event) => ({ event, note: "会话事件" })),
+      ...session.map((event) => ({ event, note: copy.sessionEvent })),
     ];
-  }, [data.unlinked, data.other, document.session, runId]);
+  }, [data.unlinked, data.other, document.session, runId, copy]);
   const stats = node ? data.byNode.get(node.id) : undefined;
   const picked =
     eventId === null
@@ -279,10 +280,10 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
   const kernelCount = data.linkedCalls + data.unlinked.length;
   const clockTitle =
     data.runs.length > 1
-      ? "平均单次推理"
+      ? copy.meanInference
       : data.runs.length === 1
-        ? "推理经过时间"
-        : "记录时间跨度";
+        ? copy.inferenceElapsed
+        : copy.traceSpan;
   const clock = data.runs.length ? elapsed / data.runs.length : document.span;
 
   if (picked || node)
@@ -294,7 +295,7 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
           onClick={picked ? () => selectEvent(null) : onDeselect}
         >
           <ArrowLeft className="size-3.5" aria-hidden />
-          {picked && node ? "节点性能" : "返回性能概览"}
+          {picked && node ? copy.nodePerformance : copy.backToOverview}
         </button>
         {picked ? (
           <EventDetail
@@ -318,12 +319,12 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
 
   return (
     <section
-      aria-label="性能概览"
+      aria-label={copy.overview}
       className="flex min-h-0 flex-1 flex-col bg-background"
     >
       <div className="shrink-0 border-b border-border p-4">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <h2 className="font-semibold">运行概览</h2>
+          <h2 className="font-semibold">{copy.runOverview}</h2>
           {data.providers.map((provider) => (
             <span
               key={provider}
@@ -337,7 +338,7 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
         <dl className="mt-3 grid grid-cols-2 gap-3">
           <Metric label={clockTitle} value={formatDuration(clock)} />
           <Metric
-            label="算子事件耗时合计"
+            label={copy.operatorTime}
             value={formatDuration(data.kernelTotal)}
           />
         </dl>
@@ -355,37 +356,37 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
           />
         </div>
         <p className="mt-2 text-[11px] leading-4 text-muted-foreground">
-          关联 {data.linkedCalls.toLocaleString()} /{" "}
-          {kernelCount.toLocaleString()} 次算子调用 ·{" "}
-          {data.hotspots.length.toLocaleString()}{" "}
-          个图节点。耗时合计可能包含重叠执行。
+          {copy.linkedSummary(
+            data.linkedCalls,
+            kernelCount,
+            data.hotspots.length,
+          )}
         </p>
         {kernelCount > 0 && data.linkedCalls === 0 && (
           <p className="mt-2 text-[11px] leading-4 text-warning">
-            未能关联图节点，请核对这份记录是否来自当前优化图。
+            {copy.noMatches}
           </p>
         )}
         {runId === null && document.runs.length > 0 && document.outside > 0 && (
           <p className="mt-1 text-[11px] text-muted-foreground">
-            {document.outside.toLocaleString()}{" "}
-            个事件无法归入单次推理，已保留在全部范围。
+            {copy.outsideRuns(document.outside)}
           </p>
         )}
         {document.ignored > 0 && (
           <p className="mt-1 text-[11px] text-muted-foreground">
-            跳过 {document.ignored.toLocaleString()} 条没有完整耗时的记录。
+            {copy.ignoredEvents(document.ignored)}
           </p>
         )}
       </div>
       <div
         className="flex shrink-0 gap-1 border-b border-border px-3 py-1.5"
         role="group"
-        aria-label="性能侧栏视图"
+        aria-label={copy.sidebarView}
       >
         {(
           [
-            ["hotspots", "热点"],
-            ["events", "其他事件"],
+            ["hotspots", copy.hotspots],
+            ["events", copy.otherEvents],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -415,8 +416,8 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
           <div className="flex shrink-0 gap-2 px-3 py-2">
             <input
               className={cn(inputClass, "flex-1")}
-              aria-label="筛选热点"
-              placeholder="筛选节点或算子类型"
+              aria-label={copy.filter}
+              placeholder={copy.filterHint}
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
@@ -425,25 +426,25 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
             />
             <select
               className={inputClass}
-              aria-label="热点排序"
+              aria-label={copy.sort}
               value={sort}
               onChange={(event) => {
                 setSort(event.target.value as typeof sort);
                 setLimit(pageSize);
               }}
             >
-              <option value="total">按累计耗时</option>
-              <option value="average">按平均耗时</option>
-              <option value="calls">按调用次数</option>
+              <option value="total">{copy.sortTotal}</option>
+              <option value="average">{copy.sortAverage}</option>
+              <option value="calls">{copy.sortCalls}</option>
             </select>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             <div className="sticky top-0 z-[1] grid grid-cols-[minmax(0,1fr)_4.8rem_2.6rem] gap-2 border-y border-border bg-background px-3 py-1.5 text-[11px] text-muted-foreground">
-              <span>算子</span>
+              <span>{copy.operator}</span>
               <span className="text-right">
-                {sort === "average" ? "平均耗时" : "累计耗时"}
+                {sort === "average" ? copy.averageTime : copy.totalTime}
               </span>
-              <span className="text-right">次数</span>
+              <span className="text-right">{copy.calls}</span>
             </div>
             {hotspots.slice(0, limit).map((entry, index) => {
               const item = nodes.get(entry.nodeId);
@@ -475,16 +476,14 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
                     </span>
                   </span>
                   <span className="text-right tabular-nums text-muted-foreground">
-                    {entry.calls.length.toLocaleString()}
+                    {entry.calls.length.toLocaleString(language)}
                   </span>
                 </button>
               );
             })}
             {!hotspots.length && (
               <EmptyHint>
-                {query
-                  ? "没有符合筛选条件的节点。"
-                  : "当前范围没有可关联的热点。"}
+                {query ? copy.noFilterMatches : copy.noHotspots}
               </EmptyHint>
             )}
             {hotspots.length > limit && (
@@ -498,7 +497,7 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <p className="border-b border-border px-3 py-2 text-[11px] leading-4 text-muted-foreground">
-            未关联的内核、会话与其他记录的事件。点击可查看原始参数。
+            {copy.otherEventsHint}
           </p>
           {listedEvents.slice(0, limit).map(({ event, note }) => (
             <EventRow
@@ -508,9 +507,7 @@ function ProfileResults({ profile, node, onSelect, onDeselect }: PanelProps) {
               onClick={() => selectEvent(event.id)}
             />
           ))}
-          {!listedEvents.length && (
-            <EmptyHint>当前范围没有其他事件。</EmptyHint>
-          )}
+          {!listedEvents.length && <EmptyHint>{copy.noOtherEvents}</EmptyHint>}
           {listedEvents.length > limit && (
             <More
               onClick={() => setLimit(limit + pageSize)}
@@ -537,6 +534,7 @@ function NodeDetail({
   onEvent: (id: number) => void;
 }) {
   const [limit, setLimit] = useState(pageSize);
+  const { profile: copy } = useMessages();
   const longest =
     stats?.calls.reduce((max, call) => Math.max(max, call.dur), 0) ?? 0;
   const providers = stats
@@ -558,7 +556,7 @@ function NodeDetail({
       </p>
       {!stats ? (
         <p className="mt-4 text-xs text-muted-foreground">
-          当前范围没有关联的算子调用。
+          {copy.noOperatorCalls}
         </p>
       ) : (
         <>
@@ -568,26 +566,29 @@ function NodeDetail({
             </p>
           )}
           <dl className="mt-4 grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface p-3">
-            <Metric label="累计耗时" value={formatDuration(stats.total)} />
             <Metric
-              label="占算子耗时合计"
+              label={copy.totalTime}
+              value={formatDuration(stats.total)}
+            />
+            <Metric
+              label={copy.shareOperatorTime}
               value={formatPercent(stats.total, total)}
             />
             <Metric
-              label="平均单次调用"
+              label={copy.meanCall}
               value={formatDuration(stats.total / stats.calls.length)}
             />
-            <Metric label="最长单次调用" value={formatDuration(longest)} />
+            <Metric label={copy.longestCall} value={formatDuration(longest)} />
           </dl>
           <h3 className="mb-2 mt-4 text-xs font-semibold">
-            调用记录 · {stats.calls.length.toLocaleString()} 次
+            {copy.callHistory(stats.calls.length)}
           </h3>
           <div className="overflow-hidden rounded-md border border-border">
             {stats.calls.slice(0, limit).map((event, index) => (
               <EventRow
                 key={event.id}
                 event={event}
-                name={"调用 #" + (index + 1)}
+                name={copy.call(index + 1)}
                 note={"+" + formatDuration(event.ts - start)}
                 onClick={() => onEvent(event.id)}
               />
@@ -606,22 +607,26 @@ function NodeDetail({
 }
 
 function EventDetail({ event, start }: { event: TraceEvent; start: number }) {
+  const { profile: copy } = useMessages();
   return (
     <section className="px-4 pb-4">
-      <h2 className="text-sm font-semibold">事件详情</h2>
+      <h2 className="text-sm font-semibold">{copy.eventDetail}</h2>
       <p className="mt-2 font-mono text-xs leading-5">{event.name}</p>
       <dl className="mt-4 grid grid-cols-2 gap-3 rounded-lg border border-border bg-surface p-3">
-        <Metric label="耗时" value={formatDuration(event.dur)} />
-        <Metric label="开始偏移" value={formatDuration(event.ts - start)} />
-        <Metric label="类别" value={event.cat || "未分类"} />
+        <Metric label={copy.duration} value={formatDuration(event.dur)} />
         <Metric
-          label="进程 / 线程"
+          label={copy.startOffset}
+          value={formatDuration(event.ts - start)}
+        />
+        <Metric label={copy.category} value={event.cat || copy.uncategorized} />
+        <Metric
+          label={copy.processThread}
           value={(event.pid ?? "?") + " / " + (event.tid ?? "?")}
         />
       </dl>
       {Object.keys(event.args).length > 0 && (
         <>
-          <h3 className="mt-4 text-xs font-semibold">原始参数</h3>
+          <h3 className="mt-4 text-xs font-semibold">{copy.rawArgs}</h3>
           <dl className="mt-2 divide-y divide-border text-[11px]">
             {Object.entries(event.args).map(([key, value]) => (
               <div key={key} className="py-2">
@@ -687,13 +692,14 @@ function EmptyHint({ children }: { children: string }) {
 }
 
 function More({ onClick, rest }: { onClick: () => void; rest: number }) {
+  const { profile: copy } = useMessages();
   return (
     <button
       type="button"
       className="w-full px-4 py-3 text-xs font-medium text-primary hover:bg-surface-hover"
       onClick={onClick}
     >
-      显示更多（还有 {rest.toLocaleString()} 项）
+      {copy.more(rest)}
     </button>
   );
 }

@@ -47,7 +47,7 @@ impl AppUpdateState {
         let mut guard = self
             .pending
             .lock()
-            .map_err(|_| CommandError::new("internal", "更新状态异常，请重启 Loom 后重试"))?;
+            .map_err(|_| CommandError::with_code("internal", "update_state", ""))?;
         *guard = Some(update);
         Ok(())
     }
@@ -55,9 +55,9 @@ impl AppUpdateState {
     fn take_pending(&self) -> Result<tauri_plugin_updater::Update, CommandError> {
         self.pending
             .lock()
-            .map_err(|_| CommandError::new("internal", "更新状态异常，请重启 Loom 后重试"))?
+            .map_err(|_| CommandError::with_code("internal", "update_state", ""))?
             .take()
-            .ok_or_else(|| CommandError::new("internal", "没有待安装的更新"))
+            .ok_or_else(|| CommandError::with_code("internal", "no_pending_update", ""))
     }
 
     fn mark_checked(&self, now: i64) {
@@ -154,7 +154,7 @@ pub async fn check_app_update(
     match &result {
         Ok(value) => state.store_result(value.clone()),
         Err(error) => state.store_result(AppUpdateCheckResult {
-            reason: Some(error.message.clone()),
+            reason: (!error.message.is_empty()).then(|| error.message.clone()),
             ..AppUpdateCheckResult::base(AppUpdateStatus::Error, None)
         }),
     }
@@ -170,7 +170,7 @@ async fn check_app_update_inner(
         state.clear_pending();
         return Ok(AppUpdateCheckResult::base(
             AppUpdateStatus::Unsupported,
-            Some("开发构建不支持应用内更新。".to_string()),
+            None,
         ));
     }
 
@@ -186,7 +186,7 @@ async fn check_app_update_inner(
         .updater_builder()
         .timeout(std::time::Duration::from_secs(CHECK_TIMEOUT_SECS))
         .build()
-        .map_err(|error| CommandError::new("update", format!("初始化更新器失败：{error}")))?;
+        .map_err(|error| CommandError::with_code("update", "init_updater", error.to_string()))?;
 
     let update = match updater.check().await {
         Ok(update) => update,
@@ -194,7 +194,7 @@ async fn check_app_update_inner(
             state.mark_checked(now);
             return Ok(AppUpdateCheckResult::base(
                 AppUpdateStatus::Error,
-                Some(format!("检查更新失败：{error}")),
+                Some(error.to_string()),
             ));
         }
     };
@@ -255,18 +255,20 @@ pub async fn install_app_update(
         Ok(bytes) => bytes,
         Err(error) => {
             let _ = state.store_pending(retry_update);
-            return Err(CommandError::new(
+            return Err(CommandError::with_code(
                 "update",
-                format!("下载更新失败：{error}"),
+                "download_update",
+                error.to_string(),
             ));
         }
     };
 
     if let Err(error) = update.install(bytes) {
         let _ = state.store_pending(retry_update);
-        return Err(CommandError::new(
+        return Err(CommandError::with_code(
             "update",
-            format!("安装更新失败：{error}"),
+            "install_update",
+            error.to_string(),
         ));
     }
 

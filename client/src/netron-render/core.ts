@@ -29,6 +29,7 @@
  *   entry point (component, test, script) measures the same metrics it renders.
  */
 
+import type { Messages } from "@/lib/messages/zh";
 import { Edge, Graph, Node } from "./netron/grapher.js";
 import { layout as dagreLayout } from "./netron/dagre.js";
 import { timeSpan } from "./perf";
@@ -128,14 +129,14 @@ export function nextGraphPrefix(): string {
 // ---------------------------------------------------------------------------
 
 const diffMarks = {
-  added: { label: "新增", path: "M-4 0H4 M0 -4V4" },
-  removed: { label: "删除", path: "M-4 0H4" },
-  changed: { label: "变化", path: "M-4 4L-3.5 1.5L2.5 -4.5L4.5 -2.5L-1.5 3.5Z" },
+  added: "M-4 0H4 M0 -4V4",
+  removed: "M-4 0H4",
+  changed: "M-4 4L-3.5 1.5L2.5 -4.5L4.5 -2.5L-1.5 3.5Z",
 };
 
 /** Add the marks after layout so they never affect node sizes or edge routing. */
 export function markDifferences(handle: GraphHandle, nodes: RenderNode[]): void {
-  for (const { id, status, label } of nodes) {
+  for (const { id, status } of nodes) {
     if (!status || status === "same") continue;
     const node = handle.nodeMap.get(id);
     if (!node?.element || !node.border) continue;
@@ -145,19 +146,57 @@ export function markDifferences(handle: GraphHandle, nodes: RenderNode[]): void 
     halo.setAttribute("class", "diff-halo");
     element.prepend(halo);
 
-    const mark = diffMarks[status];
-    const title = doc.createElementNS(NS, "title");
-    title.textContent = `${mark.label} · ${label}`;
     const badge = doc.createElementNS(NS, "g");
     badge.setAttribute("class", "diff-badge");
     badge.setAttribute("transform", "translate(-3, -2)");
     const circle = doc.createElementNS(NS, "circle");
     circle.setAttribute("r", "8");
     const symbol = doc.createElementNS(NS, "path");
-    symbol.setAttribute("d", mark.path);
+    symbol.setAttribute("d", diffMarks[status]);
     badge.append(circle, symbol);
-    element.prepend(title);
     element.append(badge);
+  }
+}
+
+function setDiffTooltip(element: Element, text: string): void {
+  let title = Array.from(element.children).find((child) =>
+    child.classList.contains("diff-tooltip"),
+  );
+  if (!title) {
+    title = element.ownerDocument.createElementNS(NS, "title");
+    title.setAttribute("class", "diff-tooltip");
+    element.prepend(title);
+  }
+  title.textContent = text;
+}
+
+/** Update hover text without rebuilding the SVG or moving the viewport. */
+export function localizeDiffTooltips(
+  handle: GraphHandle,
+  nodes: RenderNode[],
+  diff: Messages["diff"],
+): void {
+  const weights = {
+    added: diff.addedWeight,
+    removed: diff.removedWeight,
+    changed: diff.changedWeight,
+  };
+  for (const { id, status, label, chips, weightStatus } of nodes) {
+    if ((!status || status === "same") && !weightStatus) continue;
+    const element = handle.nodeMap.get(id)?.element;
+    if (!element) continue;
+    if (status && status !== "same") {
+      setDiffTooltip(element, diff[status] + " · " + label);
+    }
+    if (!weightStatus || !chips) continue;
+    for (const row of element.querySelectorAll("[data-weight-index]")) {
+      const index = Number(row.getAttribute("data-weight-index"));
+      const change = weightStatus[index];
+      const chip = chips[index];
+      if (change && change !== "same" && chip) {
+        setDiffTooltip(row, weights[change] + " · " + chip[0]);
+      }
+    }
   }
 }
 
@@ -252,13 +291,13 @@ export function createNode(
       if (status && status !== "same") {
         const statusClass = `weight-${status}`;
         item.className = statusClass;
-        item.tooltip = `权重${diffMarks[status].label} · ${name}`;
         const originalBuild = item.build.bind(item);
         item.build = function (doc: Document, parent: Element): void {
           // Reuse grapher's measured text/layout untouched; only add the status
           // once the row exists, so its width and node placement stay stable.
           originalBuild(doc, parent);
           item.element?.classList.add(statusClass);
+          item.element?.setAttribute("data-weight-index", String(index));
         };
       }
       // `argument()` does not register the item; `add()` does.

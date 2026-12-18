@@ -1,3 +1,4 @@
+import { LanguageProvider, useMessages } from "@/lib/i18n";
 import { memo, useEffect, useRef, useState } from "react";
 import {
   Columns2,
@@ -30,7 +31,7 @@ import {
   DiffWorkspace,
   Loading,
 } from "@/components/GraphWorkspace";
-import { getBuildInfo } from "@/lib/api";
+import { describeCommandError, getBuildInfo } from "@/lib/api";
 import {
   readProfileLabelCount,
   readShowAttributes,
@@ -43,6 +44,15 @@ import { useModelLoader, type ModelLoad } from "@/lib/useModelLoader";
 import type { BuildInfo, GraphView } from "@/types/loom";
 
 export function App(): JSX.Element {
+  return (
+    <LanguageProvider>
+      <AppContent />
+    </LanguageProvider>
+  );
+}
+
+function AppContent(): JSX.Element {
+  const { app } = useMessages();
   const { load, open, modelDrop, dismissModelDropError } = useModelLoader();
   const { mode } = load;
   const busy = load.status === "loading";
@@ -114,14 +124,14 @@ export function App(): JSX.Element {
             disabled={busy}
             variant="outline"
           >
-            打开模型
+            {app.openModel}
           </ToolbarButton>
           <ToolbarButton
             icon={<Columns2 />}
             onClick={() => open("diff")}
             disabled={busy}
           >
-            对比模型
+            {app.compareModels}
           </ToolbarButton>
         </div>
 
@@ -131,14 +141,14 @@ export function App(): JSX.Element {
               icon={<Minus />}
               className="size-7 p-0"
               disabled={!activeView}
-              aria-label="缩小"
+              aria-label={app.zoomOut}
               onClick={() => graphRef.current?.zoomBy(1 / 1.25)}
             />
             <ToolbarButton
               className="h-7 w-14 px-0 tabular-nums text-foreground"
               disabled={!activeView}
-              aria-label="重置缩放"
-              title="重置缩放和位置"
+              aria-label={app.resetZoom}
+              title={app.resetZoomAndPosition}
               onClick={() => graphRef.current?.resetZoom()}
             >
               {activeView ? Math.round(zoom * 100) : 100}%
@@ -147,13 +157,13 @@ export function App(): JSX.Element {
               icon={<Plus />}
               className="size-7 p-0"
               disabled={!activeView}
-              aria-label="放大"
+              aria-label={app.zoomIn}
               onClick={() => graphRef.current?.zoomBy(1.25)}
             />
           </div>
           <ToolbarButton
             icon={<Maximize2 />}
-            aria-label="适应窗口"
+            aria-label={app.fit}
             disabled={!activeView}
             onClick={() => graphRef.current?.fit()}
           />
@@ -162,12 +172,12 @@ export function App(): JSX.Element {
         <div className="flex items-center justify-end gap-1">
           <ToolbarButton
             icon={<Search />}
-            aria-label="搜索节点"
-            title={`搜索节点 (${isMac() ? "⌘F" : "Ctrl+F"})`}
+            aria-label={app.search}
+            title={`${app.search} (${isMac() ? "⌘F" : "Ctrl+F"})`}
             disabled={!activeView}
             onClick={() => searchRef.current?.()}
           >
-            搜索节点
+            {app.search}
             <kbd className="ml-1 rounded border border-border bg-card px-1.5 font-sans text-[11px] leading-[18px]">
               {isMac() ? "⌘F" : "Ctrl+F"}
             </kbd>
@@ -194,7 +204,7 @@ export function App(): JSX.Element {
           <ToolbarButton
             icon={<PanelRight />}
             disabled={!activeView}
-            aria-label={sidebarVisible ? "收起侧栏" : "展开侧栏"}
+            aria-label={sidebarVisible ? app.hideSidebar : app.showSidebar}
             aria-expanded={sidebarVisible}
             onClick={() =>
               activeProfilePane
@@ -231,7 +241,7 @@ export function App(): JSX.Element {
         right={
           activeView === null ? null : (
             <span className="tabular-nums">
-              {views.map((view) => view.stats.nodes).join(" / ")} 个算子
+              {app.operatorCount(views.map((view) => view.stats.nodes))}
             </span>
           )
         }
@@ -272,6 +282,8 @@ const ContentArea = memo(function ContentArea({
   profilePane: { request: number; sidebar: boolean } | null;
   setProfilePane: (pane: { request: number; sidebar: boolean } | null) => void;
 }): JSX.Element {
+  const messages = useMessages();
+  const { app } = messages;
   if (load.status === "ready") {
     return load.mode === "single" ? (
       <SingleWorkspace
@@ -305,30 +317,28 @@ const ContentArea = memo(function ContentArea({
       />
     );
   }
-  if (load.status === "loading") return <Loading label="正在解析模型…" />;
+  if (load.status === "loading") return <Loading label={app.parsing} />;
 
   const empty =
     load.status === "error"
       ? {
-          eyebrow: "无法读取模型",
-          title: "打开失败",
-          description: load.message,
-          action: "重新选择",
+          eyebrow: app.unreadable,
+          title: app.openFailed,
+          description: describeCommandError(load.error, messages),
+          action: app.pickAgain,
         }
       : load.mode === "diff"
         ? {
-            eyebrow: "模型对比",
-            title: "并排比较两个模型",
-            description:
-              "共享布局会对齐对应算子，让结构、属性与权重的变化更容易被发现。",
-            action: "选择两个模型",
+            eyebrow: app.comparison,
+            title: app.compareTitle,
+            description: app.compareIntro,
+            action: app.pickTwo,
           }
         : {
-            eyebrow: "ONNX 模型查看与对比",
-            title: "探索你的模型结构",
-            description:
-              "浏览计算图、检查算子与权重，或并排比较两个版本，快速定位每一处变化。",
-            action: "打开模型",
+            eyebrow: app.viewer,
+            title: app.welcomeTitle,
+            description: app.welcomeIntro,
+            action: app.openModel,
           };
   return (
     <EmptyState
@@ -355,7 +365,7 @@ const ContentArea = memo(function ContentArea({
               onClick={() => onOpen("diff")}
             >
               <Columns2 className="size-4" />
-              对比模型
+              {app.compareModels}
             </Button>
           )}
         </>
@@ -365,15 +375,15 @@ const ContentArea = memo(function ContentArea({
           <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
               <Workflow className="size-3.5 text-primary" aria-hidden />
-              计算图可视化
+              {app.graphVisualization}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <GitCompareArrows className="size-3.5 text-primary" aria-hidden />
-              结构差异定位
+              {app.structuralDiff}
             </span>
             <span className="inline-flex items-center gap-1.5">
               <HardDrive className="size-3.5 text-primary" aria-hidden />
-              本地只读分析
+              {app.localAnalysis}
             </span>
           </div>
         ) : null
@@ -388,11 +398,12 @@ function StatusLeft(props: {
   mode: ModelLoad["mode"];
   view: GraphView | null;
 }): JSX.Element {
+  const { app } = useMessages();
   const { mode, view } = props;
   if (view === null) {
-    return <span>{props.busy ? "正在加载…" : "就绪"}</span>;
+    return <span>{props.busy ? app.loading : app.ready}</span>;
   }
-  if (mode === "diff") return <span>模型对比</span>;
+  if (mode === "diff") return <span>{app.comparison}</span>;
   const { file_name, ir_version, opsets } = view.meta;
   const standard = opsets.find((o) => !o.domain || o.domain === "ai.onnx");
   return (
@@ -408,7 +419,9 @@ function StatusLeft(props: {
             .map((o) => `${o.display_domain} v${o.version}`)
             .join("\n")}
         >
-          {standard ? `Opset ${standard.version}` : `${opsets.length} 个算子域`}
+          {standard
+            ? `Opset ${standard.version}`
+            : app.opsetCount(opsets.length)}
         </span>
       )}
     </>

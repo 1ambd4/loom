@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import { useMemo, useState, type RefObject } from "react";
 import { Activity, Workflow } from "lucide-react";
 import { SplitPane } from "@/components/layout";
@@ -85,6 +86,7 @@ export function SingleWorkspace({
   perfSidebar: boolean;
   setPerfSidebar: (show: boolean) => void;
 }) {
+  const { graph } = useMessages();
   const [selectedId, select] = useState<string | null>(null);
   const [timeline, setTimeline] = useState(false);
   const nodes = useGraphNodes(view);
@@ -106,14 +108,14 @@ export function SingleWorkspace({
     <>
       <div
         role="group"
-        aria-label="模型视图"
+        aria-label={graph.modelView}
         className="flex shrink-0 items-center gap-2 border-b border-border bg-card px-3 py-1.5"
       >
         <div className="flex items-center gap-0.5 rounded-lg bg-surface-inset-track p-0.5 shadow-inset-control">
           {(
             [
-              [false, "查看模型", Workflow],
-              [true, "性能剖析", Activity],
+              [false, graph.viewModel, Workflow],
+              [true, graph.profiling, Activity],
             ] as const
           ).map(([mode, label, Icon]) => (
             <button
@@ -231,6 +233,7 @@ export function DiffWorkspace({
   showAttributes,
   showMinimap,
 }: WorkspaceProps<DiffView>) {
+  const { graph } = useMessages();
   const [selected, setSelected] = useState<GraphView["nodes"][number] | null>(
     null,
   );
@@ -255,7 +258,7 @@ export function DiffWorkspace({
     view.right.inputs,
     showAttributes,
   );
-  if (!layout) return <Loading label="正在计算共享布局…" />;
+  if (!layout) return <Loading label={graph.sharedLayout} />;
 
   const selectedSide =
     selected && view.right.nodes.includes(selected) ? "right" : "left";

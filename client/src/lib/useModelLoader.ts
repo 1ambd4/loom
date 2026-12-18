@@ -1,8 +1,9 @@
+import { useMessages } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { diffModels, LoomApiError, openModel } from "@/lib/api";
-import { classifyModelDrop } from "@/lib/modelDrop";
+import { diffModels, openModel } from "@/lib/api";
+import { classifyModelDrop, type ModelDropError } from "@/lib/modelDrop";
 import { isTauriRuntime } from "@/lib/platform";
 import type { DiffView, GraphView } from "@/types/loom";
 
@@ -10,35 +11,28 @@ type Mode = "single" | "diff";
 
 export type ModelLoad =
   | { mode: Mode; status: "idle" | "loading" }
-  | { mode: Mode; status: "error"; message: string }
+  | { mode: Mode; status: "error"; error: unknown }
   | { mode: "single"; status: "ready"; request: number; data: GraphView }
   | { mode: "diff"; status: "ready"; request: number; data: DiffView };
 
 export interface ModelDropState {
   active: boolean;
   paths: string[];
-  error: string | null;
+  error: ModelDropError | null;
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof LoomApiError) {
-    return `${error.kind}: ${error.message}`;
-  }
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return String(error);
-}
-
-function pickFile() {
+function pickFile(fileType: string) {
   return openDialog({
     multiple: false,
     directory: false,
-    filters: [{ name: "ONNX 模型", extensions: ["onnx"] }],
+    filters: [{ name: fileType, extensions: ["onnx"] }],
   });
 }
 
 export function useModelLoader() {
+  const { app } = useMessages();
+  const fileType = useRef(app.modelFiles);
+  fileType.current = app.modelFiles;
   const [load, setLoad] = useState<ModelLoad>({
     mode: "single",
     status: "idle",
@@ -59,7 +53,7 @@ export function useModelLoader() {
       };
 
       try {
-        const left = path ?? (await pickFile());
+        const left = path ?? (await pickFile(fileType.current));
         if (request !== latest.current) return;
         if (left === null) return commit({ mode, status: "idle" });
         if (mode === "single") {
@@ -72,7 +66,7 @@ export function useModelLoader() {
           });
           return;
         }
-        const right = otherPath ?? (await pickFile());
+        const right = otherPath ?? (await pickFile(fileType.current));
         if (request !== latest.current) return;
         if (right === null) return commit({ mode, status: "idle" });
         commit({ mode, status: "loading" });
@@ -83,7 +77,7 @@ export function useModelLoader() {
           data: await diffModels(left, right),
         });
       } catch (error) {
-        commit({ mode, status: "error", message: describeError(error) });
+        commit({ mode, status: "error", error });
       }
     },
     [],
@@ -116,7 +110,7 @@ export function useModelLoader() {
           setModelDrop({
             active: false,
             paths: [],
-            error: intent.message,
+            error: intent.reason,
           });
           return;
         }

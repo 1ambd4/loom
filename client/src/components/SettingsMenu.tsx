@@ -1,3 +1,6 @@
+import { useLanguage, useMessages } from "@/lib/i18n";
+import { describeCommandError } from "@/lib/api";
+import type { Messages } from "@/lib/messages/zh";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   ChevronLeft,
@@ -36,6 +39,11 @@ export function SettingsMenu({
   profileLabelCount,
   onProfileLabelCountChange,
 }: SettingsMenuProps): JSX.Element {
+  const {
+    language,
+    setLanguage,
+    messages: { settings },
+  } = useLanguage();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"settings" | "about">("settings");
   const root = useRef<HTMLDivElement>(null);
@@ -75,7 +83,7 @@ export function SettingsMenu({
     <div ref={root} className="relative">
       <ToolbarButton
         icon={<Settings />}
-        aria-label="设置"
+        aria-label={settings.title}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
@@ -105,7 +113,7 @@ export function SettingsMenu({
               {view === "about" && (
                 <button
                   type="button"
-                  aria-label="返回设置"
+                  aria-label={settings.back}
                   className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setView("settings")}
                 >
@@ -113,12 +121,12 @@ export function SettingsMenu({
                 </button>
               )}
               <h2 id={titleId} className="text-sm font-semibold">
-                {view === "about" ? "关于" : "设置"}
+                {view === "about" ? settings.about : settings.title}
               </h2>
             </div>
             <button
               type="button"
-              aria-label="关闭设置"
+              aria-label={settings.close}
               className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={closeAndFocusTrigger}
             >
@@ -129,7 +137,7 @@ export function SettingsMenu({
             <div className="p-2">
               <div className="rounded-lg px-2 py-2.5">
                 <p className="text-[11px] font-medium text-muted-foreground">
-                  版本
+                  {settings.version}
                 </p>
                 <p className="mt-1 font-mono text-[13px] font-medium tabular-nums">
                   {formatBuildVersion(buildInfo)}
@@ -139,24 +147,43 @@ export function SettingsMenu({
             </div>
           ) : (
             <div className="p-2">
+              <label className="mb-1 flex items-center justify-between gap-4 border-b border-border px-2 py-2.5 text-[13px] font-medium">
+                {settings.language}
+                <select
+                  className="h-7 rounded-md border border-input bg-card px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  value={language}
+                  onChange={(event) =>
+                    setLanguage(
+                      event.currentTarget.value === "en" ? "en" : "zh-CN",
+                    )
+                  }
+                >
+                  <option value="zh-CN" lang="zh-CN">
+                    简体中文
+                  </option>
+                  <option value="en" lang="en">
+                    English
+                  </option>
+                </select>
+              </label>
               <p className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
-                计算图
+                {settings.graph}
               </p>
               <PreferenceSwitch
-                label="显示缩略图"
-                description="在画布右下角显示全图导航，可点击或拖动快速定位。"
+                label={settings.minimap}
+                description={settings.minimapHint}
                 checked={showMinimap}
                 onChange={onShowMinimapChange}
               />
               <PreferenceSwitch
-                label="显示 Attribute"
-                description="在节点上显示算子属性。权重、常量标签和节点详情不受影响。"
+                label={settings.attributes}
+                description={settings.attributesHint}
                 checked={showAttributes}
                 onChange={onShowAttributesChange}
               />
               <div className="mt-2 border-t border-border pt-1">
                 <p className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
-                  性能剖析
+                  {settings.profiling}
                 </p>
                 <ProfileLabelCountField
                   count={profileLabelCount}
@@ -169,7 +196,7 @@ export function SettingsMenu({
                   className="flex w-full items-center justify-between gap-4 rounded-lg px-2 py-2.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => setView("about")}
                 >
-                  <span>关于</span>
+                  <span>{settings.about}</span>
                   <ChevronRight
                     className="size-4 text-muted-foreground"
                     aria-hidden="true"
@@ -189,6 +216,8 @@ function AboutUpdateSection({
 }: {
   update: AppUpdateController;
 }): JSX.Element {
+  const messages = useMessages();
+  const copy = messages.update;
   const { result, checking, installing, progress, error, check, install } =
     update;
   const hasUpdate = result?.status === "available" && Boolean(result.version);
@@ -197,17 +226,17 @@ function AboutUpdateSection({
   return (
     <div className="mt-2 border-t border-border pt-1">
       <p className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
-        更新
+        {copy.title}
       </p>
       <div className="rounded-lg px-2 py-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-[13px] font-medium">检查更新</p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 basis-28">
+            <p className="text-[13px] font-medium">{copy.check}</p>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              {updateSummary(result, checking, installing, progress)}
+              {updateSummary(copy, result, checking, installing, progress)}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {hasUpdate ? (
               <Button
                 type="button"
@@ -218,7 +247,7 @@ function AboutUpdateSection({
                 {installing && (
                   <Loader2 className="size-3.5 animate-spin" aria-hidden />
                 )}
-                {installing ? "安装中" : "安装更新"}
+                {installing ? copy.installing : copy.install}
               </Button>
             ) : null}
             <Button
@@ -233,13 +262,13 @@ function AboutUpdateSection({
               ) : (
                 <RefreshCw className="size-3.5" aria-hidden />
               )}
-              {checking ? "检查中" : "检查更新"}
+              {checking ? copy.checking : copy.check}
             </Button>
           </div>
         </div>
         {hasUpdate && result?.version ? (
           <p className="mt-2 text-xs text-muted-foreground">
-            最新版本：
+            {copy.latest}{" "}
             <span className="font-medium text-foreground">{versionLabel}</span>
             {result.date ? ` · ${result.date}` : ""}
           </p>
@@ -252,14 +281,16 @@ function AboutUpdateSection({
         {error ? (
           <p className="mt-2 flex items-start gap-1.5 text-xs text-danger">
             <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span className="min-w-0 break-words">{error}</span>
+            <span className="min-w-0 break-words">
+              {describeCommandError(error.cause, messages)}
+            </span>
           </p>
         ) : null}
         {installing && progress !== null ? (
           <div
             className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-inset-track"
             role="progressbar"
-            aria-label="下载更新"
+            aria-label={copy.download}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={progress}
@@ -285,6 +316,7 @@ function formatUpdateVersion(version?: string | null): string {
 }
 
 function updateSummary(
+  copy: Messages["update"],
   result: AppUpdateCheckResult | null,
   checking: boolean,
   installing: boolean,
@@ -292,22 +324,24 @@ function updateSummary(
 ): string {
   if (installing) {
     return progress !== null && progress > 0
-      ? `正在下载更新… ${progress}%`
-      : "正在下载更新…";
+      ? `${copy.downloading} ${progress}%`
+      : copy.downloading;
   }
-  if (checking) return "正在检查更新…";
-  if (!result) return "检查是否有新版本发布。";
+  if (checking) return copy.checkProgress;
+  if (!result) return copy.checkHint;
   switch (result.status) {
     case "available":
-      return "发现新版本，可立即下载并安装。";
+      return copy.available;
     case "upToDate":
-      return "当前已是最新版本。";
+      return copy.upToDate;
     case "throttled":
-      return "刚检查过更新，请稍后再试。";
+      return copy.throttled;
     case "unsupported":
-      return result.reason ?? "当前构建不支持应用内更新。";
+      return copy.unsupported;
     case "error":
-      return result.reason ?? "检查更新失败。";
+      return result.reason
+        ? `${copy.checkFailed} ${result.reason}`
+        : copy.checkFailed;
   }
 }
 
@@ -382,6 +416,7 @@ function ProfileLabelCountField({
   count: number;
   onChange: (count: number) => void;
 }) {
+  const { settings } = useMessages();
   const inputId = useId();
   const descriptionId = useId();
   const [draft, setDraft] = useState<string | null>(null);
@@ -389,13 +424,13 @@ function ProfileLabelCountField({
     <div className="flex items-start justify-between gap-4 rounded-lg px-2 py-2.5 hover:bg-surface-hover">
       <div className="min-w-0">
         <label htmlFor={inputId} className="text-[13px] font-medium">
-          耗时数字标注数量
+          {settings.labelCount}
         </label>
         <p
           id={descriptionId}
           className="mt-1 text-xs leading-5 text-muted-foreground"
         >
-          按累计耗时标注前 N 个节点。填 0 只显示轮廓。
+          {settings.labelCountHint}
         </p>
       </div>
       <input

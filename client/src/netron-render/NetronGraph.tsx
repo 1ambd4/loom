@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import {
   useEffect,
   useImperativeHandle,
@@ -6,7 +7,7 @@ import {
   forwardRef,
 } from "react";
 
-import { buildAndMeasure, applyPresetLayout, createGraph, createHandle, markDifferences, markPerformance, nextGraphPrefix } from "./core";
+import { buildAndMeasure, applyPresetLayout, createGraph, createHandle, localizeDiffTooltips, markDifferences, markPerformance, nextGraphPrefix } from "./core";
 import type { GraphHandle } from "./core";
 import type { ViewportSync } from "./viewportSync";
 import { attachInteraction } from "./interaction";
@@ -101,6 +102,9 @@ export interface NetronGraphHandle {
 export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
   function NetronGraph(props, ref): JSX.Element {
   const { nodes, edges, coords, routes, openBox, openingBox, contentBox, viewportSync, className, showAttributes = false, showMinimap = true } = props;
+  const { diff } = useMessages();
+  const diffRef = useRef(diff);
+  diffRef.current = diff;
   const hostRef = useRef<HTMLDivElement>(null);
   // The live handle, kept in a ref so the imperative surface below never
   // re-creates when the graph rebuilds.
@@ -188,6 +192,7 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
       if (!alive) return;
 
       markDifferences(handle, nodes);
+      localizeDiffTooltips(handle, nodes, diffRef.current);
       drawn.current = true;
       if (perfMarksRef.current) markPerformance(handle, perfMarksRef.current);
       if (selectedIdRef.current) {
@@ -312,6 +317,11 @@ export const NetronGraph = forwardRef<NetronGraphHandle, NetronGraphProps>(
     // reposition the existing graph, and grapher cannot patch coordinates.
     // `openBox` is too: it decides the opening transform of both diff panes.
   }, [nodes, edges, coords, routes, openBox, openingBox, contentBox, viewportSync, showAttributes, props.onScale]);
+
+  useEffect(() => {
+    const handle = handleRef.current;
+    if (handle && drawn.current) localizeDiffTooltips(handle, nodes, diff);
+  }, [diff, nodes]);
 
   // Selection can change while the asynchronous build is still measuring.
   useEffect(() => {

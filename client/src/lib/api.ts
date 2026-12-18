@@ -11,6 +11,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import type { Messages } from "@/lib/messages/zh";
 import type {
   AppUpdateCheckResult,
   BuildInfo,
@@ -25,15 +26,14 @@ import type {
  * `kind` 是 `String`，后端新增种类时前端不该因此类型报错，未知 kind 按
  * `default` 分支兜底即可。
  */
-export type LoomApiErrorKind = "io" | "parse" | "malformed" | "internal";
+export type LoomApiErrorKind =
+  "io" | "parse" | "malformed" | "internal" | "update";
 
 /**
  * 命令层错误。
  *
- * Rust 的 `CommandError` 是 `{ kind, message }` 结构体（`#[serde(rename_all =
- * "camelCase")]`，但两个字段名本来就是小写单词），invoke reject 时拿到的就是
- * 它；这里把它包成 `Error` 子类，同时保留 `kind` 供 UI 做分支处理（例如 `io`
- * 可以提示重试、`parse` 提示文件不是合法 ONNX）。
+ * Tauri rejects with a Rust `CommandError`: the error kind, the diagnostic
+ * message, and an optional code for choosing more specific localized copy.
  *
  * 之所以要包一层而不是直接把裸对象往 UI 传：只有 `instanceof LoomApiError`
  * 才能可靠地区分"后端错误"和"前端自身抛的异常"。
@@ -42,7 +42,11 @@ export class LoomApiError extends Error {
   /** 机器可读的错误种类，取值见 {@link LoomApiErrorKind}。 */
   kind: string;
 
-  constructor(kind: string, message: string) {
+  constructor(
+    kind: string,
+    message: string,
+    readonly code?: string,
+  ) {
     super(message);
     // 继承内置 Error 时必须手动修 name，否则日志里显示成 "Error"。
     this.name = "LoomApiError";
@@ -62,13 +66,44 @@ function toLoomApiError(raw: unknown): LoomApiError {
     return raw;
   }
   if (typeof raw === "object" && raw !== null) {
-    const { kind, message } = raw as { kind?: unknown; message?: unknown };
+    const { kind, message, code } = raw as {
+      kind?: unknown;
+      message?: unknown;
+      code?: unknown;
+    };
     return new LoomApiError(
       typeof kind === "string" ? kind : "internal",
-      typeof message === "string" && message !== "" ? message : String(raw),
+      typeof message === "string" ? message : String(raw),
+      typeof code === "string" ? code : undefined,
     );
   }
   return new LoomApiError("internal", String(raw));
+}
+
+/** Localize Loom's explanation while keeping the original diagnostic available. */
+export function describeCommandError(
+  error: unknown,
+  messages: Messages,
+): string {
+  if (error instanceof LoomApiError) {
+    const { kind, code, message } = error;
+    switch (code) {
+      case "update_state":
+      case "no_pending_update":
+      case "init_updater":
+      case "download_update":
+      case "install_update":
+        return message
+          ? messages.update[code] + " " + message
+          : messages.update[code];
+    }
+    if (kind === "io" || kind === "parse" || kind === "malformed") {
+      return message
+        ? messages.errors[kind] + " " + message
+        : messages.errors[kind];
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function command<T>(

@@ -224,6 +224,51 @@ describe("App", () => {
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
 
+  it("switches an open comparison to English and remembers the choice", async () => {
+    const view = fakeDiffView();
+    view.right.nodes[1].weightStatus = ["changed"];
+    view.summary.meta_notes = [
+      { kind: "opset", name: "ai.onnx", left: "17", right: "18" },
+    ];
+    openDialog.mockResolvedValueOnce(view.left.meta.path).mockResolvedValueOnce(view.right.meta.path);
+    diffModels.mockResolvedValueOnce(view);
+
+    const { unmount } = render(<App />);
+    fireEvent.click(toolbarButton("对比模型"));
+    fireEvent.click(await screen.findByText("模型信息差异"));
+    const metadata = screen.getByText(/opset 版本不同/).closest("details");
+    expect(metadata?.open).toBe(true);
+
+    const weightSelector = ".netron-graph .weight-changed title";
+    const nodeSelector = ".netron-graph .diff-added > title";
+    await waitFor(() => expect(document.querySelector(weightSelector)).toHaveTextContent("权重变化 · W"));
+    const nodeTitle = document.querySelector(nodeSelector);
+    expect(nodeTitle).toHaveTextContent("新增 · Add");
+
+    fireEvent.click(toolbarButton("设置"));
+    fireEvent.change(screen.getByRole("combobox", { name: "语言" }), { target: { value: "en" } });
+
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    expect(toolbarButton("Compare models")).toBeVisible();
+    expect(screen.getByText("Opset version changed: ai.onnx · 17 → 18").closest("details")).toBe(metadata);
+    expect(metadata?.open).toBe(true);
+    expect(document.querySelector(weightSelector)).toHaveTextContent("Changed weight · W");
+    expect(document.querySelector(nodeSelector)).toBe(nodeTitle);
+    expect(nodeTitle).toHaveTextContent("Added · Add");
+    expect(diffModels).toHaveBeenCalledTimes(1);
+    expect(document.documentElement.lang).toBe("en");
+
+    unmount();
+    render(<App />);
+    expect(toolbarButton("Open model")).toBeVisible();
+    fireEvent.click(toolbarButton("Settings"));
+    const language = screen.getByRole("combobox", { name: "Language" });
+    expect(language).toHaveValue("en");
+    fireEvent.change(language, { target: { value: "zh-CN" } });
+    expect(toolbarButton("打开模型")).toBeVisible();
+    expect(document.documentElement.lang).toBe("zh-CN");
+  });
+
   it("在同一张图上导入 profile、定位热点并查看单次推理事件", async () => {
     const model = fakeGraphView("optimized.onnx");
     openDialog

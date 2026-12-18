@@ -1,3 +1,4 @@
+import { useMessages } from "@/lib/i18n";
 import { tensorPreview } from "@/lib/api";
 import {
   createContext,
@@ -31,15 +32,11 @@ import type {
 
 const ModelPath = createContext<string | null>(null);
 
-/** 节点角色 → 图标 + 中文名。 */
-const KIND_META: Record<
-  NodeKind,
-  { label: string; icon: ComponentType<{ className?: string }> }
-> = {
-  operator: { label: "算子", icon: Box },
-  graph_input: { label: "图输入", icon: Waypoints },
-  graph_output: { label: "图输出", icon: CircleDot },
-  initializer: { label: "常量", icon: Sigma },
+const KIND_ICONS: Record<NodeKind, ComponentType<{ className?: string }>> = {
+  operator: Box,
+  graph_input: Waypoints,
+  graph_output: CircleDot,
+  initializer: Sigma,
 };
 
 export interface InspectorProps {
@@ -56,6 +53,7 @@ export interface InspectorProps {
 
 /** 节点详情沿用后端的展示字符串，仅合并重复信息。 */
 export function Inspector(props: InspectorProps): JSX.Element {
+  const { inspector, diff } = useMessages();
   const { node, meta, onnxVersion = null, className } = props;
 
   if (!node) {
@@ -64,7 +62,7 @@ export function Inspector(props: InspectorProps): JSX.Element {
         {meta === undefined || meta === null ? (
           <div className="flex flex-1 items-center justify-center px-6 text-center">
             <p className="text-xs text-muted-foreground">
-              点击图上的任意节点查看详情
+              {inspector.pickNode}
             </p>
           </div>
         ) : (
@@ -75,8 +73,8 @@ export function Inspector(props: InspectorProps): JSX.Element {
   }
 
   const detail = node.detail;
-  const kind = KIND_META[detail.kind];
-  const Icon = kind.icon;
+  const kindLabel = inspector[detail.kind];
+  const Icon = KIND_ICONS[detail.kind];
 
   const title =
     detail.kind === "operator"
@@ -101,7 +99,7 @@ export function Inspector(props: InspectorProps): JSX.Element {
                 className="-ml-1 flex items-center gap-1 rounded-sm px-1 py-0.5 hover:bg-surface-hover hover:text-foreground"
               >
                 <ArrowLeft className="size-3.5" />
-                {props.comparisonSide ? "对比概览" : "模型概览"}
+                {props.comparisonSide ? diff.overview : inspector.modelOverview}
               </button>
               {props.comparisonSide && (
                 <span
@@ -116,10 +114,10 @@ export function Inspector(props: InspectorProps): JSX.Element {
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
             <span
               className="flex size-8 shrink-0 items-center justify-center rounded-md bg-info-subtle text-info"
-              title={kind.label}
+              title={kindLabel}
             >
               <Icon className="size-[18px]" aria-hidden="true" />
-              <span className="sr-only">{kind.label}</span>
+              <span className="sr-only">{kindLabel}</span>
             </span>
             <h2
               aria-label={
@@ -146,22 +144,26 @@ export function Inspector(props: InspectorProps): JSX.Element {
         </header>
 
         {detail.kind !== "operator" && detail.output_shapes.length > 0 && (
-          <DetailGroup variant="inspector" title="类型与形状">
+          <DetailGroup variant="inspector" title={inspector.typeAndShape}>
             <p className="font-mono text-xs">
               {detail.output_shapes.join(", ")}
             </p>
           </DetailGroup>
         )}
-        <Ports title="输入" names={detail.input_names} values={detail.inputs} />
         <Ports
-          title="输出"
+          direction="input"
+          names={detail.input_names}
+          values={detail.inputs}
+        />
+        <Ports
+          direction="output"
           names={detail.output_names}
           values={detail.outputs}
         />
         {detail.attributes.length > 0 && (
           <DetailGroup
             variant="inspector"
-            title="属性"
+            title={inspector.attributes}
             count={detail.attributes.length}
           >
             <ul className="divide-y divide-border/70 rounded-md border border-border bg-card">
@@ -181,7 +183,7 @@ export function Inspector(props: InspectorProps): JSX.Element {
                   >
                     {attr.kind && attr.kind !== "unknown" && (
                       <div className="space-y-2">
-                        类型{" "}
+                        {inspector.type}{" "}
                         <span className="font-mono">
                           {attributeTypes[attr.kind] ?? attr.kind}
                         </span>
@@ -201,7 +203,7 @@ export function Inspector(props: InspectorProps): JSX.Element {
         {detail.metadata.length > 0 && (
           <DetailGroup
             variant="inspector"
-            title="节点元信息"
+            title={inspector.nodeMetadata}
             count={detail.metadata.length}
           >
             <MetaList items={detail.metadata} />
@@ -209,7 +211,7 @@ export function Inspector(props: InspectorProps): JSX.Element {
         )}
 
         {detail.doc_string !== "" && (
-          <DetailGroup variant="inspector" title="说明">
+          <DetailGroup variant="inspector" title={inspector.description}>
             <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
               {detail.doc_string}
             </p>
@@ -219,12 +221,11 @@ export function Inspector(props: InspectorProps): JSX.Element {
         {detail.subgraph_count > 0 && (
           <DetailGroup
             variant="inspector"
-            title="子图"
+            title={inspector.subgraphs}
             count={detail.subgraph_count}
           >
             <p className="text-xs text-muted-foreground">
-              该节点含 {detail.subgraph_count}{" "}
-              个子图，当前版本暂不支持展开查看。
+              {inspector.subgraphsHint(detail.subgraph_count)}
             </p>
           </DetailGroup>
         )}
@@ -252,16 +253,17 @@ function NodePath({ name }: { name: string }): JSX.Element {
 }
 
 function Ports(props: {
-  title: "输入" | "输出";
+  direction: "input" | "output";
   names?: string[];
   values: (ValueRef | null)[];
 }): JSX.Element | null {
-  const { title, values } = props;
+  const { inspector } = useMessages();
+  const { direction, values } = props;
   if (!values.length) return null;
   return (
     <DetailGroup
       variant="inspector"
-      title={title}
+      title={direction === "input" ? inspector.inputs : inspector.outputs}
       count={values.length}
       initiallyOpen={!!props.names?.length}
     >
@@ -274,13 +276,15 @@ function Ports(props: {
           return (
             <li key={index}>
               {value &&
-              (value.name || title !== "输出" || value.initializer) ? (
+              (value.name || direction !== "output" || value.initializer) ? (
                 <ValueLine slot={slot} value={value} />
               ) : (
                 <div className="flex items-baseline justify-between gap-3 px-3 py-2.5 text-xs text-muted-foreground">
                   <span className="font-mono">{slot}</span>
                   <span>
-                    {title === "输出" ? "可选输出未连接" : "可选输入未连接"}
+                    {direction === "output"
+                      ? inspector.unusedOutput
+                      : inspector.unusedInput}
                   </span>
                 </div>
               )}
@@ -306,6 +310,7 @@ function ModelSummary(props: {
   meta: ModelMeta;
   onnxVersion: string | null;
 }): JSX.Element {
+  const { inspector } = useMessages();
   const { meta, onnxVersion } = props;
   const kib = meta.size / 1024;
   return (
@@ -330,35 +335,35 @@ function ModelSummary(props: {
         </div>
       </header>
 
-      <Section title="版本">
+      <Section title={inspector.versions}>
         <dl className="divide-y divide-border/60 rounded-md border border-border bg-card px-3 text-xs">
           <MetaRow label="model_version" value={String(meta.model_version)} />
           <MetaRow label="ir_version" value={String(meta.ir_version)} />
           <MetaRow
             label="ONNX schema"
-            value={onnxVersion === null ? "（未知）" : onnxVersion}
+            value={onnxVersion === null ? inspector.unknown : onnxVersion}
           />
         </dl>
       </Section>
 
-      <Section title="来源">
+      <Section title={inspector.source}>
         <dl className="divide-y divide-border/60 rounded-md border border-border bg-card px-3 text-xs">
           <MetaRow
             label="producer"
             value={
               meta.producer === ""
-                ? "（未填写）"
+                ? inspector.notSpecified
                 : `${meta.producer} ${meta.producer_version}`.trim()
             }
           />
           {meta.domain !== "" && <MetaRow label="domain" value={meta.domain} />}
-          <MetaRow label="graph" value={meta.graph_name || "（未命名）"} />
+          <MetaRow label="graph" value={meta.graph_name || inspector.unnamed} />
           <MetaRow label="function" value={String(meta.function_count)} />
         </dl>
       </Section>
 
       {meta.opsets.length > 0 && (
-        <Section title="算子集版本">
+        <Section title={inspector.opsetVersions}>
           <dl className="divide-y divide-border/60 rounded-md border border-border bg-card px-3 text-xs">
             {meta.opsets.map((opset) => (
               <MetaRow
@@ -378,7 +383,7 @@ function ModelSummary(props: {
       )}
 
       {meta.doc_string !== "" && (
-        <Section title="说明">
+        <Section title={inspector.description}>
           <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
             {meta.doc_string}
           </p>
@@ -469,6 +474,7 @@ function ValueLine({
   slot: string;
   value: ValueRef;
 }): JSX.Element {
+  const { inspector } = useMessages();
   const { initializer, ty, description, denotation, quantization } = value;
   const hasType = !!ty && ty !== "?";
   const stored = initializer && tensorType(initializer);
@@ -508,10 +514,14 @@ function ValueLine({
             hasType && <span className="font-mono text-foreground">{ty}</span>
           )}
           {description && <p>{description}</p>}
-          {denotation && <p>语义 {denotation}</p>}
+          {denotation && (
+            <p>
+              {inspector.denotation} {denotation}
+            </p>
+          )}
           {!!quantization?.length && (
             <div>
-              <p>量化标注</p>
+              <p>{inspector.quantization}</p>
               <MetaList items={quantization} />
             </div>
           )}
@@ -530,6 +540,7 @@ function TensorDetails({
   tensor: TensorMetaView;
   declared?: string;
 }): JSX.Element {
+  const { inspector } = useMessages();
   const stored = tensorType(tensor);
   const path = useContext(ModelPath);
   const [expanded, setExpanded] = useState<string[] | null>(null);
@@ -565,9 +576,9 @@ function TensorDetails({
       )}
       {declared && (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
-          <dt>声明</dt>
+          <dt>{inspector.declared}</dt>
           <dd className="font-mono">{declared}</dd>
-          <dt>存储</dt>
+          <dt>{inspector.stored}</dt>
           <dd className="font-mono">{stored}</dd>
         </dl>
       )}
@@ -578,7 +589,7 @@ function TensorDetails({
           </pre>
           {truncated && (
             <p>
-              展示前 {values.length} 项，共 {tensor.elements} 项
+              {inspector.valuePreview(values.length, tensor.elements)}
               {path && !expanded && (
                 <button
                   type="button"
@@ -586,21 +597,17 @@ function TensorDetails({
                   onClick={expand}
                   className="ml-1 text-info hover:underline"
                 >
-                  {loading ? "读取中…" : "查看更多"}
+                  {loading ? inspector.reading : inspector.showMore}
                 </button>
               )}
-              {failed && <span role="alert"> 读取失败，请重新打开模型</span>}
+              {failed && <span role="alert"> {inspector.readFailed}</span>}
             </p>
           )}
         </>
       ) : tensor.source === "external" ? (
-        <p>
-          数值存放在外部文件{" "}
-          <span className="font-mono">{tensor.external_file}</span>
-          ，本版暂不支持读取
-        </p>
+        <p>{inspector.externalValues(tensor.external_file ?? "")}</p>
       ) : (
-        <p>暂无可用的张量数值</p>
+        <p>{inspector.noValues}</p>
       )}
       <div className="flex flex-wrap items-baseline gap-x-2 text-[11px] leading-4">
         {tensor.category && <span>{tensor.category}</span>}
