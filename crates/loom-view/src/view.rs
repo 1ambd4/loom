@@ -43,6 +43,8 @@
 //!
 //! 用 `a` 前缀是为了避开"右侧 index 恰好等于某个左侧 index"的撞车。
 
+mod coverage;
+mod functions;
 mod preview;
 mod weights;
 
@@ -67,7 +69,7 @@ use crate::dto::{
 };
 use crate::op_inputs::input_slot;
 use crate::Result;
-use weights::{tensors, weight_changes, Tensors, WeightSide};
+use weights::{tensors, weight_changes, Initializer, Initializers, Tensors, WeightSide};
 
 /// 构建单模型视图。
 pub fn build_graph_view(model: &Model, graph: &Graph) -> Result<GraphView> {
@@ -161,7 +163,7 @@ fn diff_view<D: DetailPayload>(
     // 只有已确认的权重变化才在图上高亮。
     let weight_status = weights
         .iter()
-        .filter(|w| w.verification == WeightVerification::Verified)
+        .filter(|w| w.verification != WeightVerification::Unverified)
         .map(|w| (w.name.as_str(), w.status))
         .collect();
     let mut left = build_side(
@@ -187,6 +189,8 @@ fn diff_view<D: DetailPayload>(
     let input_changes = port_changes(left_graph, right_graph, &diff.inputs);
     let output_changes = port_changes(left_graph, right_graph, &diff.outputs);
     let meta_notes = meta_notes(left_model, right_model);
+    let (functions, invalid_functions) = functions::compare(left_model, right_model);
+    let uncompared = coverage::compare(left_model, right_model, invalid_functions);
     let graph_issues = left.issues.len() + right.issues.len();
     let empty = counts.changed == 0
         && counts.removed == 0
@@ -197,6 +201,8 @@ fn diff_view<D: DetailPayload>(
         && output_changes.is_empty()
         && weights.is_empty()
         && meta_notes.is_empty()
+        && functions.is_empty()
+        && uncompared.is_empty()
         && graph_issues == 0;
     let summary = DiffSummary {
         // 折叠掉的 Constant 不画在图上，摘要里的 same 也跟着按图上实际可见的
@@ -212,6 +218,7 @@ fn diff_view<D: DetailPayload>(
         inputs: input_changes,
         outputs: output_changes,
         meta_notes,
+        uncompared,
     };
 
     let changes = node_changes(left_graph, right_graph, diff);
@@ -222,10 +229,19 @@ fn diff_view<D: DetailPayload>(
         summary,
         changes,
         weights,
+        functions,
     })
 }
 
 fn node_changes(left_graph: &Graph, right_graph: &Graph, diff: &Diff) -> Vec<NodeChangeView> {
+    fn node_label(node: &Node) -> String {
+        let op = node.op_id();
+        if node.overload.is_empty() {
+            op
+        } else {
+            format!("{op} ({})", node.overload)
+        }
+    }
     diff.pairs
         .iter()
         .filter_map(|pair| match &pair.status {
@@ -238,8 +254,8 @@ fn node_changes(left_graph: &Graph, right_graph: &Graph, diff: &Diff) -> Vec<Nod
                     left: pair.left.to_string(),
                     right: pair.right.to_string(),
                     op_type_changed: change.op_type,
-                    left_op: left_node.op_type.clone(),
-                    right_op: right_node.op_type.clone(),
+                    left_op: node_label(left_node),
+                    right_op: node_label(right_node),
                     input_count_changed: change.input_count,
                     output_count_changed: change.output_count,
                     attributes: change
@@ -410,7 +426,7 @@ struct Layout<'a> {
     opsets: OpsetSet,
     folded: HashMap<ValueId, String>,
     folded_nodes: HashSet<NodeId>,
-    tensors: &'a Tensors<'a>,
+    tensors: &'a Initializers<'a>,
     weights: Option<&'a HashMap<&'a str, DiffStatus>>,
 }
 
@@ -580,7 +596,7 @@ fn node_chips(graph: &Graph, node: &Node, layout: &Layout) -> Chips {
             let name = slot.map_or_else(|| value.display_name(), |s| s.name.clone());
             let text = match &value.initializer {
                 Some(meta) => tensor_chip_text(meta, || {
-                    scalar_text(layout.tensors.get(value.name.as_str())?)
+                    scalar_text(layout.tensors.get(value.name.as_str())?.values()?)
                 }),
                 None => layout.folded[&value.id].clone(),
             };
@@ -635,7 +651,7 @@ fn build_side<D: DetailPayload>(
     model: &Model,
     graph: &Graph,
     identity: &Identity,
-    tensors: &Tensors,
+    tensors: &Initializers<'_>,
     weights: Option<&HashMap<&str, DiffStatus>>,
 ) -> GraphView<D> {
     let (folded, folded_nodes) = foldable_constants(graph, identity, model.graph().ok());
@@ -841,7 +857,7 @@ pub struct DetailIndex<'a> {
     info: Tensors<'a>,
     annotations: Tensors<'a>,
     opsets: OpsetSet,
-    tensors: Tensors<'a>,
+    tensors: Initializers<'a>,
 }
 
 impl<'a> DetailIndex<'a> {
@@ -1183,11 +1199,20 @@ fn value_detail(
 
 fn value_ref(value: &Value, graph: &Graph, layout: &DetailIndex) -> ValueRef {
     let initializer = if let Some(meta) = &value.initializer {
-        Some(tensor_meta_view(
-            meta,
-            layout.tensors.get(value.name.as_str()).copied(),
-            "Initializer",
-        ))
+        let tensor = layout.tensors.get(value.name.as_str()).copied();
+        let values = tensor.and_then(Initializer::values);
+        if tensor.is_some_and(Initializer::sparse) {
+            let mut view = tensor_meta_view(meta, None, "Initializer");
+            if let Some((proto, stored)) =
+                values.and_then(|p| Some((p, TensorMeta::from_proto(p).ok()?)))
+            {
+                view.sparse_values = Some(stored.elements);
+                view.preview = preview::tensor_preview(proto, &stored, 64);
+            }
+            Some(view)
+        } else {
+            Some(tensor_meta_view(meta, values, "Initializer"))
+        }
     } else {
         value
             .producer
@@ -1244,6 +1269,7 @@ fn tensor_meta_view(
         data_type: meta.data_type.name().to_owned(),
         dims: meta.dims.clone(),
         elements: meta.elements,
+        sparse_values: None,
         source: data_source_label(meta.source).to_owned(),
         byte_len: meta.byte_len,
         external_file: meta.external_file.clone(),
@@ -1289,6 +1315,11 @@ pub fn expanded_preview(
     } else {
         messages(g, "initializer")
             .find(|t| stored(t, "name").and_then(|v| v.as_str()) == Some(name))
+            .or_else(|| {
+                messages(g, "sparse_initializer")
+                    .filter_map(|sparse| message(sparse, "values"))
+                    .find(|t| stored(t, "name").and_then(|v| v.as_str()) == Some(name))
+            })
             .or_else(|| {
                 let n = messages(g, "node").find(|n| {
                     stored(n, "op_type").and_then(|v| v.as_str()) == Some("Constant")
@@ -1757,6 +1788,217 @@ mod tests {
         tensor
     }
 
+    fn compare_protos(left: DynamicMessage, right: DynamicMessage) -> DiffView<NodeSummary> {
+        let left = Model::from_bytes(left.encode_to_vec()).unwrap();
+        let right = Model::from_bytes(right.encode_to_vec()).unwrap();
+        let lg = Graph::from_model(&left).unwrap();
+        let rg = Graph::from_model(&right).unwrap();
+        build_diff_summary(&left, &lg, &right, &rg, &loom_diff::diff(&lg, &rg)).unwrap()
+    }
+
+    fn model_with_local_function(body_op: &str) -> DynamicMessage {
+        use loom_onnx::descriptor;
+        let mut call = node("LocalActivation", &["x"], &["y"]);
+        call.set_field_by_name("domain", ProtoValue::String("local.test".into()));
+        let mut graph = DynamicMessage::new(descriptor::graph_descriptor());
+        set_list(&mut graph, "input", vec![value_info("x", &[2])]);
+        set_list(&mut graph, "output", vec![value_info("y", &[2])]);
+        set_list(&mut graph, "node", vec![call]);
+        let mut function = DynamicMessage::new(descriptor::message(descriptor::FUNCTION));
+        function.set_field_by_name("domain", ProtoValue::String("local.test".into()));
+        function.set_field_by_name("name", ProtoValue::String("LocalActivation".into()));
+        for (field, name) in [("input", "X"), ("output", "Y")] {
+            function.set_field_by_name(
+                field,
+                ProtoValue::List(vec![ProtoValue::String(name.into())]),
+            );
+        }
+        set_default_opset(&mut function, 17);
+        set_list(&mut function, "node", vec![node(body_op, &["X"], &["Y"])]);
+        let mut model = DynamicMessage::new(descriptor::model_descriptor());
+        model.set_field_by_name("ir_version", ProtoValue::I64(8));
+        model.set_field_by_name("graph", ProtoValue::Message(graph));
+        set_default_opset(&mut model, 17);
+        let mut custom_opset =
+            DynamicMessage::new(descriptor::message(descriptor::OPERATOR_SET_ID));
+        custom_opset.set_field_by_name("domain", ProtoValue::String("local.test".into()));
+        custom_opset.set_field_by_name("version", ProtoValue::I64(1));
+        model
+            .get_field_by_name_mut("opset_import")
+            .unwrap()
+            .as_list_mut()
+            .unwrap()
+            .push(ProtoValue::Message(custom_opset));
+        set_list(&mut model, "functions", vec![function]);
+        model
+    }
+
+    fn model_with_sparse_weight(value: f32, index: Option<i64>) -> DynamicMessage {
+        use loom_onnx::descriptor;
+        let mut sparse = DynamicMessage::new(descriptor::message(descriptor::SPARSE_TENSOR));
+        sparse.set_field_by_name("dims", ProtoValue::List(vec![ProtoValue::I64(2)]));
+        sparse.set_field_by_name(
+            "values",
+            ProtoValue::Message(float_weight("w", &[1], &[value])),
+        );
+        if let Some(index) = index {
+            let mut indices = weight("", &[1]);
+            indices.set_field_by_name("data_type", ProtoValue::I32(DataType::Int64.as_raw()));
+            indices.set_field_by_name("int64_data", ProtoValue::List(vec![ProtoValue::I64(index)]));
+            sparse.set_field_by_name("indices", ProtoValue::Message(indices));
+        }
+        let mut graph = DynamicMessage::new(descriptor::graph_descriptor());
+        set_list(&mut graph, "input", vec![value_info("x", &[2])]);
+        set_list(&mut graph, "output", vec![value_info("y", &[2])]);
+        set_list(&mut graph, "node", vec![node("Add", &["x", "w"], &["y"])]);
+        set_list(&mut graph, "sparse_initializer", vec![sparse]);
+        let mut model = DynamicMessage::new(descriptor::model_descriptor());
+        model.set_field_by_name("ir_version", ProtoValue::I64(8));
+        model.set_field_by_name("graph", ProtoValue::Message(graph));
+        set_default_opset(&mut model, 17);
+        model
+    }
+
+    #[test]
+    fn a_local_function_body_change_is_not_an_empty_diff() {
+        let left = model_with_local_function("Relu");
+        let right = model_with_local_function("Sigmoid");
+        assert!(compare_protos(left.clone(), left.clone()).summary.empty);
+        let view = compare_protos(left, right);
+        assert!(!view.summary.empty);
+        assert_eq!(view.functions.len(), 1);
+        assert_eq!(view.functions[0].status, DiffStatus::Changed);
+        assert_eq!(view.functions[0].domain, "local.test");
+        assert_eq!(view.functions[0].name, "LocalActivation");
+        assert_eq!(view.summary.changed, 0);
+    }
+
+    #[test]
+    fn local_function_overloads_are_paired_independently_of_declaration_order() {
+        let mut left = model_with_local_function("Relu");
+        let original = messages(&left, "functions").next().unwrap().clone();
+        let mut cpu = original.clone();
+        cpu.set_field_by_name("overload", ProtoValue::String("cpu".into()));
+        let mut gpu = original.clone();
+        gpu.set_field_by_name("overload", ProtoValue::String("gpu".into()));
+        set_list(
+            &mut left,
+            "functions",
+            vec![original.clone(), cpu.clone(), gpu.clone()],
+        );
+        let mut right = left.clone();
+        set_list(
+            &mut right,
+            "functions",
+            vec![gpu.clone(), cpu.clone(), original.clone()],
+        );
+        assert!(compare_protos(left.clone(), right.clone()).summary.empty);
+
+        let mut other = gpu;
+        other.set_field_by_name("overload", ProtoValue::String("other".into()));
+        set_list(&mut right, "functions", vec![other, cpu, original]);
+        let view = compare_protos(left, right);
+        assert_eq!(
+            view.functions
+                .iter()
+                .map(|f| (f.overload.as_str(), f.status))
+                .collect::<Vec<_>>(),
+            [("gpu", DiffStatus::Removed), ("other", DiffStatus::Added)]
+        );
+    }
+
+    #[test]
+    fn unsupported_training_data_and_ambiguous_definitions_keep_comparison_open() {
+        use crate::dto::UncomparedKind;
+        let left = model_with_local_function("Relu");
+        let mut right = left.clone();
+        let function = messages(&right, "functions").next().unwrap().clone();
+        set_list(&mut right, "functions", vec![function.clone(), function]);
+        set_list(
+            &mut right,
+            "training_info",
+            vec![DynamicMessage::new(loom_onnx::descriptor::message(
+                "onnx.TrainingInfoProto",
+            ))],
+        );
+        let view = compare_protos(left, right);
+        assert!(!view.summary.empty);
+        assert!(
+            view.functions.is_empty(),
+            "ambiguous candidates must not be declared changed"
+        );
+        assert_eq!(
+            view.summary
+                .uncompared
+                .iter()
+                .map(|gap| (gap.kind, gap.left, gap.right))
+                .collect::<Vec<_>>(),
+            [
+                (UncomparedKind::TrainingGraphs, 0, 1),
+                (UncomparedKind::InvalidDefinitions, 0, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn sparse_weight_values_and_indices_are_compared_independently() {
+        let left = model_with_sparse_weight(1.0, Some(1));
+        assert!(compare_protos(left.clone(), left.clone()).summary.empty);
+        for (right, part) in [
+            (
+                model_with_sparse_weight(2.0, Some(1)),
+                crate::dto::SparseChange::Values,
+            ),
+            (
+                model_with_sparse_weight(1.0, Some(0)),
+                crate::dto::SparseChange::Indices,
+            ),
+        ] {
+            let view = compare_protos(left.clone(), right);
+            assert!(!view.summary.empty);
+            assert_eq!(view.weights.len(), 1);
+            assert_eq!(view.weights[0].name, "w");
+            assert_eq!(view.weights[0].verification, WeightVerification::Verified);
+            assert_eq!(view.weights[0].sparse_changes, [part]);
+            let preview = view.weights[0].left.as_ref().unwrap();
+            assert!(preview.sparse);
+            assert_eq!(preview.dims, [2]);
+            assert_eq!(preview.preview.as_deref().unwrap(), ["1"]);
+            assert_eq!(view.weights[0].consumers[0].node_id, "n0");
+        }
+        let view = compare_protos(left.clone(), model_with_sparse_weight(1.0, None));
+        assert!(!view.summary.empty);
+        assert_eq!(view.weights[0].verification, WeightVerification::Unverified);
+        assert_eq!(
+            view.weights[0].unverified_sparse_parts,
+            [crate::dto::SparseChange::Indices]
+        );
+        let view = compare_protos(left, model_with_sparse_weight(2.0, None));
+        assert_eq!(view.weights[0].verification, WeightVerification::Partial);
+        assert_eq!(
+            view.weights[0].sparse_changes,
+            [crate::dto::SparseChange::Values]
+        );
+        assert_eq!(
+            view.weights[0].unverified_sparse_parts,
+            [crate::dto::SparseChange::Indices]
+        );
+    }
+
+    #[test]
+    fn absent_or_truncated_inline_weights_are_unverified() {
+        for w in [weight("w", &[2]), float_weight("w", &[2], &[1.0])] {
+            let model = compare_fixture(
+                &[("x", &[2])],
+                vec![node("Add", &["x", "w"], &["y"])],
+                vec![w],
+            );
+            let view = compare_models(&model, &model);
+            assert!(!view.summary.empty);
+            assert_eq!(view.weights[0].verification, WeightVerification::Unverified);
+        }
+    }
+
     /// Same `x -> Conv(x, w) -> h -> Relu(h) -> y` graph with explicit float
     /// weights. Values differ only in the initializer payload.
     fn model_bytes_with_weights(left_weights: &[f32], right_weights: &[f32]) -> (Vec<u8>, Vec<u8>) {
@@ -1840,7 +2082,11 @@ mod tests {
             nodes.push(node("Relu", &["h"], &["y"]));
         }
         set_list(&mut graph, "node", nodes);
-        set_list(&mut graph, "initializer", vec![weight("w", &[3, 3, 1, 1])]);
+        set_list(
+            &mut graph,
+            "initializer",
+            vec![float_weight("w", &[3, 3, 1, 1], &[0.; 9])],
+        );
 
         let mut model = DynamicMessage::new(loom_onnx::descriptor::model_descriptor());
         model.set_field_by_name("ir_version", ProtoValue::I64(7));
@@ -2070,7 +2316,10 @@ mod tests {
         set_list(
             &mut graph,
             "initializer",
-            vec![weight("w", &[3, 3, 1, 1]), weight("w_extra", &[2, 2])],
+            vec![
+                float_weight("w", &[3, 3, 1, 1], &[0.; 9]),
+                float_weight("w_extra", &[2, 2], &[0.; 4]),
+            ],
         );
 
         let mut model = DynamicMessage::new(loom_onnx::descriptor::model_descriptor());
@@ -2172,7 +2421,7 @@ mod tests {
         assert_eq!(meta.data_type, "float32");
         assert_eq!(meta.dims, vec![3, 3, 1, 1]);
         assert_eq!(meta.elements, 9);
-        assert_eq!(meta.source, "empty");
+        assert_eq!(meta.source, "raw_data");
 
         // 输出槽位带类型。
         assert_eq!(conv.detail.outputs.len(), 1);
@@ -2565,7 +2814,7 @@ mod tests {
 
     #[test]
     fn weight_changes_are_reported_outside_the_graph_including_pure_value_edits() {
-        let base: Vec<f32> = (0..81).map(|n| n as f32).collect();
+        let base: Vec<f32> = (0..9).map(|n| n as f32).collect();
         let mut edited = base.clone();
         edited[0] = -1.0;
         let view = weight_diff(model_bytes_with_weights(&base, &edited));
@@ -2621,7 +2870,7 @@ mod tests {
 
     #[test]
     fn diff_weight_chips_keep_the_single_view_slot_names_and_mark_only_changed_rows() {
-        let base: Vec<f32> = (0..81).map(|n| n as f32).collect();
+        let base: Vec<f32> = (0..9).map(|n| n as f32).collect();
         let (left_bytes, right_bytes) = model_bytes_with_weights(&base, &base);
         let lm = Model::from_bytes(left_bytes).expect("decode left");
         let lg = Graph::from_model(&lm).expect("left ir");

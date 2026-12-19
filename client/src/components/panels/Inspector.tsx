@@ -680,7 +680,8 @@ function TensorDetails({
       setLoading(false);
     }
   }
-  const truncated = values && values.length < tensor.elements;
+  const total = tensor.sparse_values ?? tensor.elements;
+  const truncated = values && values.length < total;
   return (
     <div className="space-y-2">
       {name === undefined && (
@@ -697,11 +698,15 @@ function TensorDetails({
       {values ? (
         <>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-sm bg-info-subtle px-2.5 py-2 font-mono text-[13px] leading-5 text-foreground">
-            {formatTensor(values, tensor.dims, !!truncated)}
+            {formatTensor(
+              values,
+              tensor.sparse_values === undefined ? tensor.dims : [total],
+              !!truncated,
+            )}
           </pre>
           {truncated && (
             <p>
-              {inspector.valuePreview(values.length, tensor.elements)}
+              {inspector.valuePreview(values.length, total)}
               {model && !expanded && (
                 <button
                   type="button"
@@ -722,6 +727,9 @@ function TensorDetails({
         <p>{inspector.noValues}</p>
       )}
       <div className="flex flex-wrap items-baseline gap-x-2 text-[11px] leading-4">
+        {tensor.sparse_values !== undefined && (
+          <span>{inspector.sparseValues(tensor.sparse_values)}</span>
+        )}
         {tensor.category && <span>{tensor.category}</span>}
         {tensor.category && <span aria-hidden="true">·</span>}
         <span className="font-mono">{tensor.source}</span>

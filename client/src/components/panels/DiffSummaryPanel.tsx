@@ -15,6 +15,7 @@ import { PagedList } from "@/components/panels/PagedList";
 import { DetailGroup } from "@/components/panels/DetailGroup";
 import { cn } from "@/lib/utils";
 import type {
+  FunctionDiffView,
   MetaNote,
   NodeChangeView,
   NodeKind,
@@ -42,6 +43,7 @@ export interface SideNode {
 
 const NO_NODES: SideNode[] = [];
 const NO_WEIGHTS: WeightDiffView[] = [];
+const NO_FUNCTIONS: FunctionDiffView[] = [];
 
 export interface DiffSummaryPanelProps {
   summary: DiffSummary;
@@ -58,6 +60,7 @@ export interface DiffSummaryPanelProps {
   removed?: SideNode[];
   /** 来自单独权重报告的差异；主图不再显示这些卡片。 */
   weights?: WeightDiffView[];
+  functions?: FunctionDiffView[];
   selectedId?: string | null;
   /** Expanded weight row; kept separate from graph-node selection. */
   expandedWeightId?: string | null;
@@ -82,6 +85,7 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
     added = NO_NODES,
     removed = NO_NODES,
     weights = NO_WEIGHTS,
+    functions = NO_FUNCTIONS,
     onSelectChange,
     onSelectWeight,
     onSelectConsumer,
@@ -91,11 +95,16 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
   } = props;
   const [verifiedWeights, unverifiedWeights] = useMemo(
     () => [
-      weights.filter((weight) => weight.verification === "verified"),
+      weights.filter((weight) => weight.verification !== "unverified"),
       weights.filter((weight) => weight.verification === "unverified"),
     ],
     [weights],
   );
+  const incomplete =
+    summary.uncompared.length > 0 ||
+    unverifiedWeights.length > 0 ||
+    verifiedWeights.some((weight) => weight.verification === "partial") ||
+    summary.graph_issues > 0;
   const ports = useMemo(
     () => [
       ...summary.inputs.map((value) => ({
@@ -136,7 +145,24 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
             </span>
             {diff.overview}
           </h2>
-          {summary.empty ? (
+          {incomplete && (
+            <div
+              role="status"
+              className="mb-3 rounded-lg bg-warning-subtle px-3 py-2 text-xs text-foreground"
+            >
+              <p className="flex items-center gap-2 font-medium">
+                <TriangleAlert
+                  className="size-4 shrink-0 text-warning"
+                  aria-hidden
+                />
+                {diff.incomplete}
+              </p>
+              {summary.graph_issues > 0 && (
+                <p className="mt-1">{diff.graphIssues(summary.graph_issues)}</p>
+              )}
+            </div>
+          )}
+          {summary.empty && !incomplete ? (
             <div className="flex items-center gap-2 rounded-lg bg-success-subtle px-3 py-2">
               <CheckCircle2 className="size-4 shrink-0 text-success" />
               <p className="text-xs font-medium text-foreground">
@@ -162,11 +188,6 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
                 />
                 <Stat label={diff.same} value={summary.same} tone="same" />
               </div>
-              {summary.graph_issues > 0 && (
-                <p role="note" className="mt-2 text-xs text-warning">
-                  {diff.graphIssues(summary.graph_issues)}
-                </p>
-              )}
               {(summary.added_values > 0 || summary.removed_values > 0) && (
                 <p className="mt-2 rounded-md bg-surface-muted px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
                   {diff.valueChanges}
@@ -183,6 +204,51 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
             </>
           )}
         </section>
+
+        <DetailGroup
+          title={diff.comparisonScope}
+          initiallyOpen={summary.uncompared.length > 0}
+        >
+          <p className="text-xs text-muted-foreground">{diff.comparedScope}</p>
+          {summary.uncompared.length > 0 && (
+            <>
+              <p className="mt-2 text-xs font-medium">{diff.uncomparedScope}</p>
+              <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
+                {summary.uncompared.map(({ kind, left, right }) => (
+                  <li key={kind}>
+                    {diff.uncomparedKinds[kind]} ·{" "}
+                    {diff.uncomparedSides(left, right)}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </DetailGroup>
+
+        {functions.length > 0 && (
+          <DetailGroup title={diff.functionChanges} count={functions.length}>
+            <PagedList
+              label={diff.functionChanges}
+              items={functions}
+              rowKey={({ domain, name, overload }) =>
+                JSON.stringify([domain, name, overload])
+              }
+              className="space-y-1"
+              render={({ domain, name, overload, status }) => (
+                <p className="flex items-start gap-2 text-xs">
+                  <DiffMark tone={status} />
+                  <span className="min-w-0 flex-1 break-words font-mono">
+                    {domain}::{name}
+                    {overload && " (" + overload + ")"}
+                  </span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {diff[status]}
+                  </span>
+                </p>
+              )}
+            />
+          </DetailGroup>
+        )}
 
         {verifiedWeights.length > 0 && (
           <DetailGroup title={diff.weights} count={verifiedWeights.length}>
@@ -317,6 +383,7 @@ function weightStatusLabel(
   if (weight.status === "changed" && weight.verification === "unverified") {
     return diff.unverified;
   }
+  if (weight.verification === "partial") return diff.partialWeight;
   return {
     added: diff.addedWeight,
     removed: diff.removedWeight,
@@ -374,9 +441,24 @@ function WeightDiffList(props: {
             </button>
             {expanded && (
               <div className="space-y-2 border-t border-border/70 bg-surface-muted px-3 py-2 text-[11px]">
-                {weight.verification === "unverified" && (
+                {weight.unverified_sparse_parts.length > 0 ? (
                   <p role="note" className="text-warning">
-                    {diff.unverifiedHint}
+                    {weight.unverified_sparse_parts
+                      .map((part) => diff.unverifiedSparseParts[part])
+                      .join(" · ")}
+                  </p>
+                ) : (
+                  weight.verification === "unverified" && (
+                    <p role="note" className="text-warning">
+                      {diff.unverifiedHint}
+                    </p>
+                  )
+                )}
+                {weight.sparse_changes.length > 0 && (
+                  <p>
+                    {weight.sparse_changes
+                      .map((part) => diff.sparseChanges[part])
+                      .join(" · ")}
                   </p>
                 )}
                 {weight.left && (
@@ -426,10 +508,16 @@ function WeightSide({
       <p className="break-words font-mono text-foreground">
         <span className="mr-1 text-muted-foreground">{label}</span>
         {weightShape(tensor)}
+        {tensor.sparse && (
+          <span className="ml-1 text-muted-foreground">
+            ({diff.sparseWeight})
+          </span>
+        )}
       </p>
       {tensor.preview !== null && tensor.preview.length > 0 && (
         <p className="mt-0.5 break-all font-mono text-muted-foreground">
-          {diff.values} [ {tensor.preview.join(", ")}
+          {tensor.sparse ? diff.sparseValues : diff.values} [{" "}
+          {tensor.preview.join(", ")}
           {tensor.hasMore ? ", …" : ""} ]
         </p>
       )}

@@ -356,7 +356,10 @@ impl Graph {
             }
         }
         for initializer in messages(proto, "initializer") {
-            builder.declare_initializer(initializer);
+            builder.declare_initializer(TensorMeta::from_proto(initializer).ok());
+        }
+        for initializer in messages(proto, "sparse_initializer") {
+            builder.declare_initializer(TensorMeta::from_sparse_proto(initializer));
         }
 
         for (index, node) in messages(proto, "node").enumerate() {
@@ -441,15 +444,16 @@ impl Builder {
     }
 
     /// 声明一个 initializer。
-    fn declare_initializer(&mut self, proto: &DynamicMessage) {
-        let name = tensor::get_string(proto, "name");
-        let id = self.intern(&name);
+    fn declare_initializer(&mut self, meta: Option<TensorMeta>) {
+        let Some(meta) = meta.filter(|meta| !meta.name.is_empty()) else {
+            return;
+        };
+        let id = self.intern(&meta.name);
         self.add_role(id, ValueRole::Initializer);
 
-        let meta = TensorMeta::from_proto(proto).ok();
         let value = &mut self.values[id.0 as usize];
         if value.initializer.is_none() {
-            value.initializer = meta;
+            value.initializer = Some(meta);
         }
         // initializer 天然有类型（dtype + dims），即使没有 value_info 也补上。
         if matches!(value.ty.kind, ValueTypeKind::Unknown) {

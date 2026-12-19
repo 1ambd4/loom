@@ -208,6 +208,30 @@ export const zh = {
     op_type: "同算子类型兜底配对",
     overview: "对比概览",
     identical: "在已比较的范围内未发现差异",
+    comparisonScope: "比较范围",
+    comparedScope:
+      "已检查：算子结构与连线、图输入输出、主图权重、本地函数及选定的模型信息。",
+    incomplete: "对比未覆盖全部内容",
+    uncomparedScope: "未比较或未验证",
+    uncomparedSides: (left: number, right: number) =>
+      `A：${left} 项 · B：${right} 项`,
+    uncomparedKinds: {
+      training_graphs: "训练图",
+      device_configurations: "多设备配置",
+      nested_weights: "子图权重",
+      tensor_attribute_data: "无法核实的张量属性数据",
+      unknown_fields: "当前 ONNX schema 未识别的字段",
+      invalid_definitions: "缺少名称或重复定义的权重与本地函数",
+    },
+    functionChanges: "本地函数变化",
+    sparseWeight: "稀疏",
+    sparseValues: "已存储的值",
+    sparseChanges: { values: "稀疏存储值变化", indices: "稀疏索引变化" },
+    unverifiedSparseParts: {
+      values: "稀疏存储值未验证",
+      indices: "稀疏索引未验证",
+    },
+    partialWeight: "有变化，部分未验证",
     operatorStructure: "算子结构",
     graphIssues: (count: number) =>
       `发现 ${count} 处图结构问题，部分连接无法可靠比较。`,
@@ -295,6 +319,7 @@ export const zh = {
     quantization: "量化标注",
     declared: "声明",
     stored: "存储",
+    sparseValues: (count: number) => `稀疏张量 · ${count} 个存储值`,
     valuePreview: (shown: number, total: number) =>
       `展示前 ${shown} 项，共 ${total} 项`,
     reading: "读取中…",

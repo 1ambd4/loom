@@ -225,6 +225,34 @@ export const en = {
     op_type: "Matched by operator type",
     overview: "Comparison overview",
     identical: "No differences found in the items compared",
+    comparisonScope: "Comparison scope",
+    comparedScope:
+      "Checked: operators and connections, graph inputs and outputs, main graph weights, local functions, and selected model metadata.",
+    incomplete: "Some content could not be compared",
+    uncomparedScope: "Not compared or unverified",
+    uncomparedSides: (left: number, right: number) =>
+      `A: ${left} · B: ${right}`,
+    uncomparedKinds: {
+      training_graphs: "Training graphs",
+      device_configurations: "Multi-device configurations",
+      nested_weights: "Subgraph weights",
+      tensor_attribute_data: "Unverified tensor attribute data",
+      unknown_fields: "Fields unknown to the current ONNX schema",
+      invalid_definitions:
+        "Unnamed or duplicate weight and local function definitions",
+    },
+    functionChanges: "Local function changes",
+    sparseWeight: "Sparse",
+    sparseValues: "Stored values",
+    sparseChanges: {
+      values: "Stored sparse values changed",
+      indices: "Sparse indices changed",
+    },
+    unverifiedSparseParts: {
+      values: "Stored sparse values unverified",
+      indices: "Sparse indices unverified",
+    },
+    partialWeight: "Changed, partly unverified",
     operatorStructure: "Operator structure",
     graphIssues: (count: number) =>
       `Found ${count} graph structure ${count === 1 ? "issue" : "issues"}. Some connections could not be compared reliably.`,
@@ -315,6 +343,7 @@ export const en = {
     quantization: "Quantization annotations",
     declared: "Declared",
     stored: "Stored",
+    sparseValues: (count: number) => `Sparse tensor · ${count} stored values`,
     valuePreview: (shown: number, total: number) =>
       `Showing the first ${shown} of ${total} values`,
     reading: "Reading…",

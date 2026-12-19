@@ -94,6 +94,9 @@ pub struct TensorMetaView {
     pub dims: Vec<i64>,
     /// 元素总数。
     pub elements: u64,
+    /// Number of stored values for a sparse initializer (its preview is not dense).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sparse_values: Option<u64>,
     /// 数据来源：`raw_data` / `typed_data` / `external` / `segmented` / `empty`。
     pub source: String,
     /// 数据字节数（`string` 等无法估算时为 `null`）。
@@ -492,6 +495,26 @@ pub struct DiffSummary {
     pub outputs: Vec<PortChangeView>,
     /// 左右模型元信息里值得提醒的差异（例如 opset 版本不同）。
     pub meta_notes: Vec<MetaNote>,
+    /// Present in one or both models but outside the verified comparison.
+    pub uncompared: Vec<UncomparedView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UncomparedKind {
+    TrainingGraphs,
+    DeviceConfigurations,
+    NestedWeights,
+    TensorAttributeData,
+    UnknownFields,
+    InvalidDefinitions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UncomparedView {
+    pub kind: UncomparedKind,
+    pub left: usize,
+    pub right: usize,
 }
 
 /// Metadata differences carry raw values so the frontend can translate the message.
@@ -525,6 +548,16 @@ pub struct DiffView<D = NodeDetail> {
     pub changes: Vec<NodeChangeView>,
     /// 参数差异单独成表；主图只保留计算节点和 I/O，不再为每个权重画卡片。
     pub weights: Vec<WeightDiffView>,
+    /// Local FunctionProto declarations, matched independently of file order.
+    pub functions: Vec<FunctionDiffView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FunctionDiffView {
+    pub domain: String,
+    pub name: String,
+    pub overload: String,
+    pub status: DiffStatus,
 }
 
 /// 一张独立于计算图的参数卡片：只列有差异的 initializer。
@@ -538,6 +571,9 @@ pub struct WeightDiffView {
     pub status: DiffStatus,
     /// 数值内容是否已经完成比较。无法读取外部数据时仍列出该权重，避免静默漏报。
     pub verification: WeightVerification,
+    /// Changed sparse components, independently of shape/storage changes.
+    pub sparse_changes: Vec<SparseChange>,
+    pub unverified_sparse_parts: Vec<SparseChange>,
     /// 左侧（删除时为空）。
     pub left: Option<WeightTensorView>,
     /// 右侧（新增时为空）。
@@ -546,12 +582,21 @@ pub struct WeightDiffView {
     pub consumers: Vec<WeightConsumerView>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SparseChange {
+    Values,
+    Indices,
+}
+
 /// 权重内容比较的可信度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WeightVerification {
     /// 已根据内联数据或外部文件内容完成比较。
     Verified,
+    /// 已确认有变化，但另一个稀疏组成部分未能核实。
+    Partial,
     /// 只能比较元信息；该项按潜在变化列出。
     Unverified,
 }
@@ -564,6 +609,8 @@ pub struct WeightTensorView {
     pub data_type: String,
     /// 原始形状（空数组表示标量）。
     pub dims: Vec<i64>,
+    /// A sparse initializer's preview contains only its stored values.
+    pub sparse: bool,
     /// 可解码的紧凑内联数值预览，最多 4 个值；外部、空或未知编码不读取数据。
     pub preview: Option<Vec<String>>,
     /// 总量超过预览长度；不把整张权重展开到前端。

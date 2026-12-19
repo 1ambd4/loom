@@ -90,6 +90,8 @@ export interface TensorMetaView {
   dims: number[];
   /** 元素总数（Rust `u64`，超过 2^53 的极端模型会丢精度，仅作展示）。 */
   elements: number;
+  /** 稀疏权重存储的值数；预览不会补齐为稠密数组。 */
+  sparse_values?: number;
   /** 数据来源：`raw_data` / `typed_data` / `external` / `segmented` / `empty`。 */
   source: string;
   /** 数据字节数；`string` 等无法估算时后端给 `null`。 */
@@ -420,6 +422,19 @@ export interface DiffSummary {
   outputs: PortChangeView[];
   /** 左右模型元信息里值得提醒的差异（例如 opset 版本不同）。 */
   meta_notes: MetaNote[];
+  uncompared: UncomparedView[];
+}
+
+export interface UncomparedView {
+  kind:
+    | "training_graphs"
+    | "device_configurations"
+    | "nested_weights"
+    | "tensor_attribute_data"
+    | "unknown_fields"
+    | "invalid_definitions";
+  left: number;
+  right: number;
 }
 
 export interface MetaNote {
@@ -441,11 +456,20 @@ export interface DiffView<D = NodeSummary> {
   changes: NodeChangeView[];
   /** 已从主图移除的独立权重卡片；保留有界的数值预览与消费算子。 */
   weights: WeightDiffView[];
+  functions: FunctionDiffView[];
+}
+
+export interface FunctionDiffView {
+  domain: string;
+  name: string;
+  overload: string;
+  status: Exclude<DiffStatus, "same">;
 }
 
 export interface WeightTensorView {
   dataType: string;
   dims: number[];
+  sparse: boolean;
   preview: string[] | null;
   hasMore: boolean;
 }
@@ -459,7 +483,9 @@ export interface WeightDiffView {
   id: string;
   name: string;
   status: Exclude<DiffStatus, "same">;
-  verification: "verified" | "unverified";
+  verification: "verified" | "partial" | "unverified";
+  sparse_changes: ("values" | "indices")[];
+  unverified_sparse_parts: ("values" | "indices")[];
   left: WeightTensorView | null;
   right: WeightTensorView | null;
   consumers: WeightConsumerView[];

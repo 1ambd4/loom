@@ -975,8 +975,9 @@ fn compare_nodes(
     let Some(right_node) = right.nodes.get(pair.right.0 as usize) else {
         return change;
     };
-    change.op_type =
-        left_node.op_type != right_node.op_type || left_node.domain != right_node.domain;
+    change.op_type = left_node.op_type != right_node.op_type
+        || left_node.domain != right_node.domain
+        || left_node.overload != right_node.overload;
     change.input_count = left_node.inputs.len() != right_node.inputs.len();
     change.output_count = left_node.outputs.len() != right_node.outputs.len();
 

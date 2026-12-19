@@ -295,6 +295,7 @@ function summary(overrides: Partial<DiffSummary> = {}): DiffSummary {
     inputs: [],
     outputs: [],
     meta_notes: [],
+    uncompared: [],
     ...overrides,
   };
 }
@@ -317,6 +318,46 @@ function change(overrides: Partial<NodeChangeView> = {}): NodeChangeView {
 }
 
 describe("DiffSummaryPanel", () => {
+  it("shows function changes and incomplete coverage together", () => {
+    render(
+      <DiffSummaryPanel
+        summary={summary({ changed: 0, added: 0, removed: 0, uncompared: [{ kind: "training_graphs", left: 1, right: 0 }] })}
+        changes={[]}
+        functions={[{ domain: "local.test", name: "Activation", overload: "v2", status: "changed" }]}
+      />,
+    );
+    expect(screen.getByText("对比未覆盖全部内容")).toBeVisible();
+    expect(screen.getByText("训练图 · A：1 项 · B：0 项")).toBeVisible();
+    expect(screen.queryByText("在已比较的范围内未发现差异")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("本地函数变化"));
+    expect(screen.getByText("local.test::Activation (v2)")).toBeVisible();
+  });
+
+  it("shows a confirmed sparse value change alongside unverified indices", () => {
+    render(
+      <DiffSummaryPanel
+        summary={summary({ changed: 0, added: 0, removed: 0 })}
+        changes={[]}
+        expandedWeightId="weight:w"
+        weights={[{
+          id: "weight:w",
+          name: "w",
+          status: "changed",
+          verification: "partial",
+          sparse_changes: ["values"],
+          unverified_sparse_parts: ["indices"],
+          left: { dataType: "float32", dims: [2], sparse: true, preview: ["1"], hasMore: false },
+          right: { dataType: "float32", dims: [2], sparse: true, preview: ["2"], hasMore: false },
+          consumers: [],
+        }]}
+      />,
+    );
+    expect(screen.getByText("对比未覆盖全部内容")).toBeVisible();
+    fireEvent.click(screen.getByText("权重变化"));
+    expect(screen.getByText("稀疏存储值变化")).toBeVisible();
+    expect(screen.getByText("稀疏索引未验证")).toBeVisible();
+  });
+
   it("结构一致时给出明确结论", () => {
     render(
       <DiffSummaryPanel
@@ -435,8 +476,10 @@ describe("DiffSummaryPanel", () => {
         name: "reorder_token_165",
         status: "changed" as const,
         verification: "verified" as const,
-        left: { dataType: "float32", dims: [24, 8, 1, 1], preview: ["1", "2"], hasMore: true },
-        right: { dataType: "float32", dims: [24, 8, 1, 1], preview: ["1.5", "2"], hasMore: true },
+        sparse_changes: [],
+        unverified_sparse_parts: [],
+        left: { dataType: "float32", sparse: false, dims: [24, 8, 1, 1], preview: ["1", "2"], hasMore: true },
+        right: { dataType: "float32", sparse: false, dims: [24, 8, 1, 1], preview: ["1.5", "2"], hasMore: true },
         consumers: [{ node_id: "n0", op_type: "Conv" }],
       },
       {
@@ -444,7 +487,9 @@ describe("DiffSummaryPanel", () => {
         name: "old_scale",
         status: "removed" as const,
         verification: "verified" as const,
-        left: { dataType: "float32", dims: [1], preview: ["0.5"], hasMore: false },
+        sparse_changes: [],
+        unverified_sparse_parts: [],
+        left: { dataType: "float32", sparse: false, dims: [1], preview: ["0.5"], hasMore: false },
         right: null,
         consumers: [],
       },
@@ -489,8 +534,10 @@ describe("DiffSummaryPanel", () => {
           name: "new",
           status: "added",
           verification: "verified",
+          sparse_changes: [],
+          unverified_sparse_parts: [],
           left: null,
-          right: { dataType: "float32", dims: [1], preview: ["3"], hasMore: false },
+          right: { dataType: "float32", sparse: false, dims: [1], preview: ["3"], hasMore: false },
           consumers: [],
         }]}
       />,
@@ -510,8 +557,10 @@ describe("DiffSummaryPanel", () => {
           name: "external",
           status: "changed",
           verification: "unverified",
-          left: { dataType: "float32", dims: [1], preview: null, hasMore: false },
-          right: { dataType: "float32", dims: [1], preview: null, hasMore: false },
+          sparse_changes: [],
+          unverified_sparse_parts: [],
+          left: { dataType: "float32", sparse: false, dims: [1], preview: null, hasMore: false },
+          right: { dataType: "float32", sparse: false, dims: [1], preview: null, hasMore: false },
           consumers: [],
         }]}
       />,
@@ -561,8 +610,10 @@ describe("DiffSummaryPanel", () => {
             name: "conv.weight",
             status: "changed",
             verification: "verified",
-            left: { dataType: "float32", dims: [1], preview: ["1"], hasMore: false },
-            right: { dataType: "float32", dims: [1], preview: ["2"], hasMore: false },
+            sparse_changes: [],
+            unverified_sparse_parts: [],
+            left: { dataType: "float32", sparse: false, dims: [1], preview: ["1"], hasMore: false },
+            right: { dataType: "float32", sparse: false, dims: [1], preview: ["2"], hasMore: false },
             consumers: [],
           },
         ]}
@@ -594,7 +645,7 @@ describe("DiffSummaryPanel", () => {
 it("keeps large added-node lists bounded and can locate nodes on the last page", () => {
   const onSelectChange = vi.fn();
   const added = Array.from({ length: 102 }, (_, index) => ({ id: "a" + index, label: "Node " + index, kind: "operator" as const }));
-  const summary: DiffSummary = { same: 0, changed: 0, added: added.length, removed: 0, added_values: 0, removed_values: 0, graph_issues: 0, empty: false, inputs: [], outputs: [], meta_notes: [] };
+  const summary: DiffSummary = { same: 0, changed: 0, added: added.length, removed: 0, added_values: 0, removed_values: 0, graph_issues: 0, empty: false, inputs: [], outputs: [], meta_notes: [], uncompared: [] };
   render(<DiffSummaryPanel summary={summary} added={added} changes={[]} onSelectChange={onSelectChange} />);
   const section = screen.getByText("新增节点").closest("details")!;
   fireEvent.click(section.querySelector("summary")!);

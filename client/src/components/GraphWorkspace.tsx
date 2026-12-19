@@ -419,6 +419,7 @@ export function DiffWorkspace({
               summary={view.summary}
               changes={view.changes}
               weights={view.weights}
+              functions={view.functions}
               added={added}
               removed={removed}
               selectedId={selectedId}

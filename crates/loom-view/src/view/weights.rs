@@ -2,12 +2,13 @@
 
 use super::{preview::tensor_preview, Identity};
 use crate::dto::{
-    DiffStatus, WeightConsumerView, WeightDiffView, WeightTensorView, WeightVerification,
+    DiffStatus, SparseChange, WeightConsumerView, WeightDiffView, WeightTensorView,
+    WeightVerification,
 };
 use loom_ir::{Graph, Value};
-use loom_onnx::fields::{list, messages, stored};
+use loom_onnx::fields::{list, message, messages, stored};
 use loom_onnx::model::ModelOrigin;
-use loom_onnx::tensor::{DataSource, DataType, TensorMeta};
+use loom_onnx::tensor::{packed_byte_len, DataSource, DataType, TensorMeta};
 use loom_onnx::Model;
 use prost_reflect::{DynamicMessage, Value as ProtoValue};
 use std::collections::{HashMap, HashSet};
@@ -17,27 +18,53 @@ use std::path::PathBuf;
 
 pub(super) type Tensors<'a> = HashMap<&'a str, &'a DynamicMessage>;
 
+#[derive(Clone, Copy)]
+pub(super) enum Initializer<'a> {
+    Dense(&'a DynamicMessage),
+    Sparse(&'a DynamicMessage),
+}
+
+impl<'a> Initializer<'a> {
+    pub fn values(self) -> Option<&'a DynamicMessage> {
+        match self {
+            Self::Dense(proto) => Some(proto),
+            Self::Sparse(proto) => message(proto, "values"),
+        }
+    }
+
+    pub fn sparse(self) -> bool {
+        matches!(self, Self::Sparse(_))
+    }
+}
+
+pub(super) type Initializers<'a> = HashMap<&'a str, Initializer<'a>>;
+
 pub(super) struct WeightSide<'model, 'map> {
     pub model: &'model Model,
     pub graph: &'model Graph,
-    pub tensors: &'map Tensors<'model>,
+    pub tensors: &'map Initializers<'model>,
     pub identity: &'model Identity,
 }
 
-pub(super) fn tensors(model: &Model) -> Tensors<'_> {
+pub(super) fn tensors(model: &Model) -> Initializers<'_> {
     let Ok(graph) = model.graph() else {
         return HashMap::new();
     };
-    messages(graph, "initializer")
-        .map(|tensor| {
-            (
-                stored(tensor, "name")
-                    .and_then(ProtoValue::as_str)
-                    .unwrap_or_default(),
-                tensor,
-            )
-        })
-        .collect()
+    let mut tensors = HashMap::new();
+    for tensor in messages(graph, "initializer")
+        .map(Initializer::Dense)
+        .chain(messages(graph, "sparse_initializer").map(Initializer::Sparse))
+    {
+        if let Some(name) = tensor
+            .values()
+            .and_then(|p| stored(p, "name"))
+            .and_then(ProtoValue::as_str)
+            .filter(|name| !name.is_empty())
+        {
+            tensors.entry(name).or_insert(tensor);
+        }
+    }
+    tensors
 }
 
 pub(super) fn weight_changes(
@@ -62,16 +89,36 @@ pub(super) fn weight_changes(
     let mut changes = Vec::new();
     for name in names {
         let (lv, rv) = (left.get(name).copied(), right.get(name).copied());
+        let (lp, rp) = (
+            left_side.tensors.get(name).copied(),
+            right_side.tensors.get(name).copied(),
+        );
+        let mut sparse_changes = Vec::new();
+        let mut unverified_sparse_parts = Vec::new();
         let (status, verification) = match (lv, rv) {
             (Some(lv), Some(rv)) => {
-                let (lp, rp) = (
-                    left_side.tensors.get(name).copied(),
-                    right_side.tensors.get(name).copied(),
-                );
-                match initializer_comparison(left_side.model, lv, lp, right_side.model, rv, rp) {
+                let cmp = initializer_comparison(left_side.model, lv, lp, right_side.model, rv, rp);
+                if let Some((values, indices)) = cmp.sparse_parts {
+                    for (part, result) in [
+                        (SparseChange::Values, values),
+                        (SparseChange::Indices, indices),
+                    ] {
+                        match result {
+                            WeightComparison::Different => sparse_changes.push(part),
+                            WeightComparison::Unverified => unverified_sparse_parts.push(part),
+                            WeightComparison::Same => {}
+                        }
+                    }
+                }
+                match cmp.result {
                     WeightComparison::Same => continue,
                     WeightComparison::Different => {
-                        (DiffStatus::Changed, WeightVerification::Verified)
+                        let verification = if unverified_sparse_parts.is_empty() {
+                            WeightVerification::Verified
+                        } else {
+                            WeightVerification::Partial
+                        };
+                        (DiffStatus::Changed, verification)
                     }
                     WeightComparison::Unverified => {
                         (DiffStatus::Changed, WeightVerification::Unverified)
@@ -106,8 +153,10 @@ pub(super) fn weight_changes(
             name: name.to_owned(),
             status,
             verification,
-            left: lv.map(|value| weight_tensor_view(value, left_side.tensors.get(name).copied())),
-            right: rv.map(|value| weight_tensor_view(value, right_side.tensors.get(name).copied())),
+            sparse_changes,
+            unverified_sparse_parts,
+            left: lv.map(|value| weight_tensor_view(value, lp)),
+            right: rv.map(|value| weight_tensor_view(value, rp)),
             consumers,
         });
     }
@@ -116,17 +165,27 @@ pub(super) fn weight_changes(
 
 const WEIGHT_PREVIEW_VALUES: usize = 4;
 
-fn weight_tensor_view(value: &Value, proto: Option<&DynamicMessage>) -> WeightTensorView {
+fn weight_tensor_view(value: &Value, tensor: Option<Initializer<'_>>) -> WeightTensorView {
     let meta = value.initializer.as_ref();
-    let preview =
-        meta.and_then(|m| proto.and_then(|p| tensor_preview(p, m, WEIGHT_PREVIEW_VALUES)));
+    let sparse = tensor.is_some_and(Initializer::sparse);
+    let values = tensor.and_then(Initializer::values);
+    let stored_meta = if sparse {
+        values.and_then(|p| TensorMeta::from_proto(p).ok())
+    } else {
+        None
+    };
+    let preview_meta = if sparse { stored_meta.as_ref() } else { meta };
+    let preview = values
+        .zip(preview_meta)
+        .and_then(|(p, m)| tensor_preview(p, m, WEIGHT_PREVIEW_VALUES));
     WeightTensorView {
         data_type: meta
             .map(|m| m.data_type.name().to_owned())
             .unwrap_or_else(|| value.ty.display()),
         dims: meta.map(|m| m.dims.clone()).unwrap_or_default(),
+        sparse,
         has_more: preview.is_some()
-            && meta.is_some_and(|m| m.elements > WEIGHT_PREVIEW_VALUES as u64),
+            && preview_meta.is_some_and(|m| m.elements > WEIGHT_PREVIEW_VALUES as u64),
         preview,
     }
 }
@@ -207,6 +266,15 @@ fn typed_equal(left: &DynamicMessage, right: &DynamicMessage, ty: DataType) -> O
     if ty == DataType::String {
         return Some(a == b);
     }
+    if matches!(ty.bits(), Some(2 | 4)) {
+        // int32_data contains packed bytes, not one element per entry.
+        for (l, r) in a.iter().zip(b) {
+            if l.as_i32()? as u8 != r.as_i32()? as u8 {
+                return Some(false);
+            }
+        }
+        return Some(true);
+    }
     for (l, r) in a.iter().zip(b) {
         if typed_bits(ty, l)? != typed_bits(ty, r)? {
             return Some(false);
@@ -222,11 +290,29 @@ enum WeightComparison {
     Unverified,
 }
 
+struct InitializerComparison {
+    result: WeightComparison,
+    sparse_parts: Option<(WeightComparison, WeightComparison)>,
+}
+
+impl From<WeightComparison> for InitializerComparison {
+    fn from(result: WeightComparison) -> Self {
+        Self {
+            result,
+            sparse_parts: None,
+        }
+    }
+}
+
 fn external_path(model: &Model, meta: &TensorMeta) -> Option<PathBuf> {
     let ModelOrigin::File { path, .. } = model.origin() else {
         return None;
     };
-    let location = PathBuf::from(meta.external_file.as_ref()?);
+    let location = PathBuf::from(
+        meta.external_file
+            .as_ref()
+            .filter(|name| !name.is_empty())?,
+    );
     if location.is_absolute() {
         Some(location)
     } else {
@@ -234,20 +320,24 @@ fn external_path(model: &Model, meta: &TensorMeta) -> Option<PathBuf> {
     }
 }
 
-fn external_range(model: &Model, meta: &TensorMeta) -> Option<(File, u64)> {
+fn external_range(model: &Model, meta: &TensorMeta, expected: u64) -> Option<File> {
     let path = external_path(model, meta)?;
     let mut file = File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let size = metadata.len();
     let offset = u64::try_from(meta.external_offset.unwrap_or(0)).ok()?;
     let length = match meta.external_length {
         Some(length) => u64::try_from(length).ok()?,
-        None => size.checked_sub(offset)?,
+        None => expected,
     };
-    if offset.checked_add(length)? > size {
+    if length != expected || offset.checked_add(length)? > size {
         return None;
     }
     file.seek(SeekFrom::Start(offset)).ok()?;
-    Some((file, length))
+    Some(file)
 }
 
 fn external_equal(
@@ -256,12 +346,9 @@ fn external_equal(
     right_model: &Model,
     right: &TensorMeta,
 ) -> Option<bool> {
-    let (mut left_file, left_length) = external_range(left_model, left)?;
-    let (mut right_file, right_length) = external_range(right_model, right)?;
-    if left_length != right_length {
-        return Some(false);
-    }
-    let mut remaining = left_length;
+    let mut remaining = packed_byte_len(left.data_type, left.elements)?;
+    let mut left_file = external_range(left_model, left, remaining)?;
+    let mut right_file = external_range(right_model, right, remaining)?;
     let mut left_buffer = [0_u8; 64 * 1024];
     let mut right_buffer = [0_u8; 64 * 1024];
     while remaining > 0 {
@@ -276,46 +363,130 @@ fn external_equal(
     Some(true)
 }
 
+fn typed_count(meta: &TensorMeta) -> Option<u64> {
+    match meta.data_type {
+        DataType::Complex64 | DataType::Complex128 => meta.elements.checked_mul(2),
+        ty if matches!(ty.bits(), Some(2 | 4)) => packed_byte_len(ty, meta.elements),
+        _ => Some(meta.elements),
+    }
+}
+
 fn initializer_comparison(
     left_model: &Model,
     value_left: &Value,
-    proto_left: Option<&DynamicMessage>,
+    proto_left: Option<Initializer<'_>>,
     right_model: &Model,
     value_right: &Value,
-    proto_right: Option<&DynamicMessage>,
-) -> WeightComparison {
+    proto_right: Option<Initializer<'_>>,
+) -> InitializerComparison {
     let (Some(lm), Some(rm)) = (&value_left.initializer, &value_right.initializer) else {
         return if value_left.initializer.is_some() != value_right.initializer.is_some() {
             WeightComparison::Different
         } else {
             WeightComparison::Unverified
-        };
+        }
+        .into();
     };
-    if lm.data_type != rm.data_type
-        || lm.dims != rm.dims
-        || lm.elements != rm.elements
-        || lm.source != rm.source
-        || lm.byte_len != rm.byte_len
-    {
-        return WeightComparison::Different;
+    if lm.data_type != rm.data_type || lm.dims != rm.dims {
+        return WeightComparison::Different.into();
     }
     if value_left.is_graph_output() != value_right.is_graph_output() {
+        return WeightComparison::Different.into();
+    }
+    match (proto_left, proto_right) {
+        (Some(Initializer::Dense(lp)), Some(Initializer::Dense(rp))) => {
+            tensor_comparison(left_model, lm, lp, right_model, rm, rp).into()
+        }
+        (Some(Initializer::Sparse(lp)), Some(Initializer::Sparse(rp))) => {
+            let parts = sparse_parts(left_model, lp, right_model, rp);
+            let result = match parts {
+                (WeightComparison::Different, _) | (_, WeightComparison::Different) => {
+                    WeightComparison::Different
+                }
+                (WeightComparison::Same, WeightComparison::Same) => WeightComparison::Same,
+                _ => WeightComparison::Unverified,
+            };
+            InitializerComparison {
+                result,
+                sparse_parts: Some(parts),
+            }
+        }
+        (Some(_), Some(_)) => WeightComparison::Different.into(),
+        _ => WeightComparison::Unverified.into(),
+    }
+}
+
+fn sparse_parts(
+    left_model: &Model,
+    lp: &DynamicMessage,
+    right_model: &Model,
+    rp: &DynamicMessage,
+) -> (WeightComparison, WeightComparison) {
+    let compare_component = |field| {
+        let (Some(l), Some(r)) = (message(lp, field), message(rp, field)) else {
+            return WeightComparison::Unverified;
+        };
+        let (Ok(lm), Ok(rm)) = (TensorMeta::from_proto(l), TensorMeta::from_proto(r)) else {
+            return WeightComparison::Unverified;
+        };
+        if field == "indices"
+            && (lm.data_type != DataType::Int64 || rm.data_type != DataType::Int64)
+        {
+            return WeightComparison::Unverified;
+        }
+        tensor_comparison(left_model, &lm, l, right_model, &rm, r)
+    };
+    (compare_component("values"), compare_component("indices"))
+}
+
+fn tensor_comparison(
+    left_model: &Model,
+    lm: &TensorMeta,
+    lp: &DynamicMessage,
+    right_model: &Model,
+    rm: &TensorMeta,
+    rp: &DynamicMessage,
+) -> WeightComparison {
+    if lm.data_type != rm.data_type || lm.dims != rm.dims {
+        return WeightComparison::Different;
+    }
+    if matches!(lm.data_type, DataType::Undefined | DataType::Unknown(_))
+        || matches!(lm.source, DataSource::Segmented)
+        || matches!(rm.source, DataSource::Segmented)
+        || (lm.elements != 0 && (lm.source == DataSource::Empty || rm.source == DataSource::Empty))
+    {
+        return WeightComparison::Unverified;
+    }
+    if lm.source != rm.source || (lm.source != DataSource::External && lm.byte_len != rm.byte_len) {
         return WeightComparison::Different;
     }
     match lm.source {
         DataSource::RawData | DataSource::TypedData => {
-            let (Some(lp), Some(rp)) = (proto_left, proto_right) else {
+            if lm.source == DataSource::RawData {
+                if let (Some(l), Some(r), Some(expected)) = (
+                    stored(lp, "raw_data").and_then(ProtoValue::as_bytes),
+                    stored(rp, "raw_data").and_then(ProtoValue::as_bytes),
+                    packed_byte_len(lm.data_type, lm.elements),
+                ) {
+                    if l.len() as u64 == expected && r.len() as u64 == expected {
+                        return if l == r {
+                            WeightComparison::Same
+                        } else {
+                            WeightComparison::Different
+                        };
+                    }
+                }
+                return WeightComparison::Unverified;
+            }
+            let Some(field) = typed_field(lm.data_type) else {
                 return WeightComparison::Unverified;
             };
-            if lm.elements == 0 {
-                return WeightComparison::Same;
-            }
-            if lm.source == DataSource::RawData {
-                return match (stored(lp, "raw_data"), stored(rp, "raw_data")) {
-                    (Some(left), Some(right)) if left == right => WeightComparison::Same,
-                    (Some(_), Some(_)) => WeightComparison::Different,
-                    _ => WeightComparison::Unverified,
-                };
+            let Some(expected) = typed_count(lm) else {
+                return WeightComparison::Unverified;
+            };
+            if list(lp, field).len() as u64 != expected || list(rp, field).len() as u64 != expected
+            {
+                return WeightComparison::Unverified;
             }
             match typed_equal(lp, rp, lm.data_type) {
                 Some(true) => WeightComparison::Same,
@@ -328,7 +499,8 @@ fn initializer_comparison(
             Some(false) => WeightComparison::Different,
             None => WeightComparison::Unverified,
         },
-        DataSource::Empty => WeightComparison::Same,
+        DataSource::Empty if lm.elements == 0 => WeightComparison::Same,
+        DataSource::Empty => WeightComparison::Unverified,
         DataSource::Segmented => WeightComparison::Unverified,
     }
 }
@@ -440,6 +612,22 @@ mod tests {
             external_equal(&left_model, &meta, &right_model, &meta),
             Some(true)
         );
+        let implicit = TensorMeta {
+            external_length: None,
+            ..meta.clone()
+        };
+        assert_eq!(
+            external_equal(&left_model, &meta, &right_model, &implicit),
+            Some(true)
+        );
+        let truncated = TensorMeta {
+            external_length: Some(2),
+            ..meta.clone()
+        };
+        assert_eq!(
+            external_equal(&left_model, &meta, &right_model, &truncated),
+            None
+        );
         std::fs::write(right_dir.join("weights.bin"), [7, 1, 4, 3, 6]).unwrap();
         assert_eq!(
             external_equal(&left_model, &meta, &right_model, &meta),
@@ -485,7 +673,7 @@ mod tests {
         };
 
         assert_eq!(
-            initializer_comparison(&model, &value, None, &model, &value, None),
+            initializer_comparison(&model, &value, None, &model, &value, None).result,
             WeightComparison::Unverified
         );
     }

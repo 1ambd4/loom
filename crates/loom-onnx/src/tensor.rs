@@ -270,6 +270,22 @@ pub struct TensorMeta {
 }
 
 impl TensorMeta {
+    /// Logical metadata for a SparseTensorProto. The component payloads keep
+    /// their own shapes: the stored values describe NNZ, not the dense shape.
+    pub fn from_sparse_proto(proto: &DynamicMessage) -> Option<Self> {
+        let mut meta = Self::from_proto(crate::fields::message(proto, "values")?).ok()?;
+        meta.dims = list(proto, "dims").iter().map(value_as_i64).collect();
+        meta.elements = element_count(&meta.dims);
+        meta.byte_len = meta
+            .byte_len
+            .zip(
+                crate::fields::message(proto, "indices")
+                    .and_then(|indices| Self::from_proto(indices).ok()?.byte_len),
+            )
+            .and_then(|(values, indices)| values.checked_add(indices));
+        Some(meta)
+    }
+
     /// 从 `TensorProto` 读取元信息。
     pub fn from_proto(proto: &DynamicMessage) -> Result<Self> {
         let name = get_string(proto, "name");
@@ -279,10 +295,13 @@ impl TensorMeta {
         let elements = element_count(&dims);
 
         let external_file = get_entry_value(proto, "external_data", "location");
-        let external_offset = get_entry_value(proto, "external_data", "offset")
-            .and_then(|raw| raw.parse::<i64>().ok());
-        let external_length = get_entry_value(proto, "external_data", "length")
-            .and_then(|raw| raw.parse::<i64>().ok());
+        // Keep malformed numbers distinct from missing numbers, which have
+        // valid defaults. The reader rejects negative ranges.
+        let external_number = |key| {
+            get_entry_value(proto, "external_data", key).map(|raw| raw.parse::<i64>().unwrap_or(-1))
+        };
+        let external_offset = external_number("offset");
+        let external_length = external_number("length");
 
         let raw_data_len = proto
             .get_field_by_name("raw_data")
@@ -299,14 +318,15 @@ impl TensorMeta {
             .iter()
             .any(|field| !list(proto, field).is_empty())
         };
-        let source = if external_file.is_some() {
+        let external = get_i32(proto, "data_location") == 1 || external_file.is_some();
+        let source = if external {
             DataSource::External
+        } else if proto.has_field_by_name("segment") {
+            DataSource::Segmented
         } else if raw_data_len.is_some_and(|len| len > 0) {
             DataSource::RawData
         } else if has_typed() {
             DataSource::TypedData
-        } else if proto.has_field_by_name("segment") {
-            DataSource::Segmented
         } else {
             DataSource::Empty
         };

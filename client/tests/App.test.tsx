@@ -191,6 +191,7 @@ function fakeDiffView(): DiffView<NodeDetail> {
       inputs: [],
       outputs: [],
       meta_notes: [],
+      uncompared: [],
     },
     changes: [
       {
@@ -208,6 +209,7 @@ function fakeDiffView(): DiffView<NodeDetail> {
       },
     ],
     weights: [],
+    functions: [],
   };
 }
 
