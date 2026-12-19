@@ -9,7 +9,7 @@ export interface EmptyStateProps {
   /** 标题上方的小型语境标签。 */
   eyebrow?: string;
   title?: string;
-  description?: string;
+  description?: React.ReactNode;
   /** 操作区（按钮/链接），居中排布在说明文字下方 */
   actions?: React.ReactNode;
   /** 主操作下方的补充信息，例如格式支持或隐私说明。 */

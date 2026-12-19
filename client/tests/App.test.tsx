@@ -236,6 +236,10 @@ async function emitNativeDrop(payload: NativeDropPayload): Promise<void> {
 describe("App", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    openDialog.mockReset();
+    openModel.mockReset();
+    diffModels.mockReset();
+    readProfile.mockReset();
     currentView = undefined;
     readNode.mockReset();
     readNode.mockImplementation(async ({ side }, id) => {
@@ -363,6 +367,18 @@ describe("App", () => {
     expect(
       screen.getByRole("heading", { name: "事件详情" }),
     ).toBeInTheDocument();
+
+    // Cancelling a replacement leaves the mounted graph and imported run alone.
+    fireEvent.click(toolbarButton("放大"));
+    const zoom = toolbarButton("重置缩放").textContent;
+    openDialog.mockResolvedValueOnce(null);
+    await act(async () => fireEvent.click(toolbarButton("打开模型")));
+    expect(document.querySelector(".netron-graph svg")).toBe(graph);
+    expect(toolbarButton("重置缩放")).toHaveTextContent(zoom!);
+    expect(scope).toHaveDisplayValue("推理 #2 · 600 µs");
+    expect(screen.getByRole("heading", { name: "事件详情" })).toBeVisible();
+    expect(openModel).toHaveBeenCalledTimes(1);
+
     fireEvent.click(screen.getByRole("button", { name: "查看模型" }));
     expect(document.querySelector(".perf-overlay")).not.toBeInTheDocument();
     expect(document.querySelector('g[data-node-id="n0"]')).toHaveClass(
@@ -789,14 +805,15 @@ describe("App", () => {
     for (const graph of graphs()) expect(graph.textContent).not.toContain("alpha");
   });
 
-  it("用户取消对话框时退回空状态而不是报错", async () => {
-    openDialog.mockResolvedValue(null);
+  it("欢迎页取消打开模型后仍可打开或对比", async () => {
+    openDialog.mockResolvedValueOnce(null);
 
     render(<App />);
     await act(async () => {
       fireEvent.click(toolbarButton("打开模型"));
     });
     expect(screen.getAllByRole("button", { name: "打开模型" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "对比模型" })).toHaveLength(2);
     expect(openModel).not.toHaveBeenCalled();
   });
 
@@ -971,20 +988,28 @@ describe("App", () => {
     expect(readNode).toHaveBeenCalledTimes(2);
   });
 
-  it("两次选择里取消任一次都退回空状态", async () => {
-    // 第一次确认、第二次取消：不能留下半截 diff 状态。
-    openDialog.mockResolvedValueOnce("/tmp/left.onnx").mockResolvedValueOnce(null);
-
+  it.each(["A", "B"])("取消选择 %s 侧文件时保留当前对比和选中节点", async (side) => {
+    const view = fakeDiffView();
+    const [left, right] = [view.left.meta.path, view.right.meta.path];
+    diffModels.mockResolvedValueOnce(view);
+    openDialog.mockResolvedValueOnce(left).mockResolvedValueOnce(right);
     render(<App />);
     fireEvent.click(toolbarButton("对比模型"));
+    await waitFor(() => expect(document.querySelectorAll("[data-graph-ready]")).toHaveLength(2));
+    const graphs = Array.from(document.querySelectorAll(".netron-graph svg"));
+    const node = graphs[1].querySelector('[data-node-id="n0"]')!;
+    await act(async () => fireEvent.click(node));
+    const details = screen.getByRole("heading", { name: "ai.onnx::Relu" });
 
-    await waitFor(() => {
-      expect(diffModels).not.toHaveBeenCalled();
-    });
-    expect(screen.queryByText("还没有开始对比")).not.toBeInTheDocument();
-    expect(screen.queryByText("依次选择两个 .onnx 文件，查看它们之间的结构差异。")).not.toBeInTheDocument();
-    const openButton = screen.getByRole("button", { name: "选择两个模型" });
-    expect(openButton.closest(".empty-state-surface")?.querySelector("svg")).toBeInTheDocument();
+    if (side === "B") openDialog.mockResolvedValueOnce("/tmp/other-left.onnx");
+    openDialog.mockResolvedValueOnce(null);
+    await act(async () => fireEvent.click(toolbarButton("对比模型")));
+
+    expect(openDialog).toHaveBeenCalledTimes(side === "A" ? 3 : 4);
+    expect(diffModels).toHaveBeenCalledTimes(1);
+    expect(Array.from(document.querySelectorAll(".netron-graph svg"))).toEqual(graphs);
+    expect(node).toHaveClass("diff-focused");
+    expect(screen.getByRole("heading", { name: "ai.onnx::Relu" })).toBe(details);
   });
 
   it("较早的加载请求晚返回时保留最新模型", async () => {
@@ -1009,27 +1034,81 @@ describe("App", () => {
     expect(screen.queryAllByTitle("/tmp/old.onnx")).toHaveLength(0);
   });
 
-  it("选择文件失败时可以重新选择", async () => {
-    openDialog.mockRejectedValueOnce(new Error("dialog failed")).mockResolvedValueOnce("/tmp/retry.onnx");
-    openModel.mockResolvedValueOnce(fakeGraphView("retry.onnx"));
+  it("文件选择器报错时保留工作区，并允许重新选择", async () => {
+    const current = fakeGraphView("current.onnx");
+    const next = fakeGraphView("retry.onnx");
+    openDialog
+      .mockResolvedValueOnce(current.meta.path)
+      .mockRejectedValueOnce(new Error("dialog failed"))
+      .mockResolvedValueOnce(next.meta.path);
+    openModel.mockResolvedValueOnce(current).mockResolvedValueOnce(next);
     render(<App />);
+    fireEvent.click(toolbarButton("打开模型"));
+    const heading = await screen.findByRole("heading", { name: "current.onnx" });
     fireEvent.click(toolbarButton("打开模型"));
     expect(await screen.findByText("dialog failed")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "current.onnx" })).toBe(heading);
     fireEvent.click(screen.getByRole("button", { name: "重新选择" }));
-    expect(await screen.findAllByTitle("/tmp/retry.onnx")).not.toHaveLength(0);
+    expect(await screen.findByRole("heading", { name: "retry.onnx" })).toBeVisible();
+    expect(screen.queryByText("dialog failed")).not.toBeInTheDocument();
   });
 
-  it("后端报错时展示错误信息", async () => {
-    openDialog.mockResolvedValue("/tmp/bad.onnx");
+  it("首次加载失败后可用原路径直接重试", async () => {
+    const view = fakeGraphView("bad.onnx");
+    openDialog.mockResolvedValueOnce(view.meta.path);
     const { LoomApiError } = await import("@/lib/api");
-    openModel.mockRejectedValue(new LoomApiError("parse", "不是合法的 ONNX"));
+    openModel
+      .mockRejectedValueOnce(new LoomApiError("parse", "不是合法的 ONNX"))
+      .mockResolvedValueOnce(view);
 
     render(<App />);
     fireEvent.click(toolbarButton("打开模型"));
 
-    await waitFor(() => {
-      expect(screen.getByText("打开失败")).toBeInTheDocument();
-    });
-    expect(screen.getByText(/不是合法的 ONNX/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "打开失败" })).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("不是合法的 ONNX");
+    expect(screen.getByText(view.meta.path!)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重新打开上次工作区" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
+    expect(await screen.findByRole("heading", { name: "bad.onnx" })).toBeVisible();
+    expect(openDialog).toHaveBeenCalledTimes(1);
+    expect(openModel.mock.calls).toEqual([[view.meta.path], [view.meta.path]]);
+  });
+
+  it("对比失败保留 A/B 顺序，可以重试或从磁盘重新打开上一组", async () => {
+    const view = fakeDiffView();
+    const original = [view.left.meta.path, view.right.meta.path];
+    const failed = ["/tmp/new-left.onnx", "C:\\models\\new-right.onnx"];
+    openDialog
+      .mockResolvedValueOnce(original[0])
+      .mockResolvedValueOnce(original[1])
+      .mockResolvedValueOnce(failed[0])
+      .mockResolvedValueOnce(failed[1])
+      .mockResolvedValueOnce("/tmp/other-left.onnx")
+      .mockResolvedValueOnce(null);
+    diffModels
+      .mockResolvedValueOnce(view)
+      .mockRejectedValueOnce(new Error("compare failed"))
+      .mockRejectedValueOnce(new Error("retry failed"))
+      .mockResolvedValueOnce(view);
+    render(<App />);
+    fireEvent.click(toolbarButton("对比模型"));
+    const graphTitle = await screen.findByText("right.onnx");
+
+    fireEvent.click(toolbarButton("对比模型"));
+    expect(await screen.findByText("compare failed")).toBeVisible();
+    expect(screen.getByText(`A · ${failed[0]}`)).toBeVisible();
+    expect(screen.getByText(`B · ${failed[1]}`)).toBeVisible();
+
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "选择其他文件" })));
+    expect(screen.getByText("compare failed")).toBeVisible();
+    expect(diffModels).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "重试加载" }));
+    expect(await screen.findByText("retry failed")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重新打开上次工作区" }));
+    expect(await screen.findByText("right.onnx")).not.toBe(graphTitle);
+    expect(diffModels.mock.calls).toEqual([original, failed, failed, original]);
+    expect(openDialog).toHaveBeenCalledTimes(6);
   });
 });

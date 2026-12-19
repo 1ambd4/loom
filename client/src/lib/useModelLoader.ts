@@ -7,11 +7,20 @@ import { classifyModelDrop, type ModelDropError } from "@/lib/modelDrop";
 import { isTauriRuntime } from "@/lib/platform";
 import type { DiffView, GraphView } from "@/types/loom";
 
-type Mode = "single" | "diff";
+export type ModelMode = "single" | "diff";
+
+export type ModelSource =
+  | { mode: "single"; path: string }
+  | { mode: "diff"; left: string; right: string };
 
 export type ModelLoad =
-  | { mode: Mode; status: "idle" | "loading" }
-  | { mode: Mode; status: "error"; error: unknown }
+  | { status: "idle" | "loading" }
+  | {
+      status: "error";
+      source: ModelSource;
+      previous: ModelSource | null;
+      error: unknown;
+    }
   | {
       mode: "single";
       status: "ready";
@@ -42,59 +51,93 @@ function pickFile(fileType: string) {
   });
 }
 
+function sameSource(a: ModelSource, b: ModelSource) {
+  return a.mode === "single"
+    ? b.mode === "single" && a.path === b.path
+    : b.mode === "diff" && a.left === b.left && a.right === b.right;
+}
+
 export function useModelLoader() {
   const { app } = useMessages();
   const fileType = useRef(app.modelFiles);
   fileType.current = app.modelFiles;
-  const [load, setLoad] = useState<ModelLoad>({
-    mode: "single",
-    status: "idle",
-  });
+  const [load, setLoad] = useState<ModelLoad>({ status: "idle" });
   const latest = useRef(0);
+  const lastOpened = useRef<ModelSource | null>(null);
+  const picking = useRef(false);
+  const [pickerError, setPickerError] = useState<{
+    mode: ModelMode;
+    error: unknown;
+  } | null>(null);
   const [modelDrop, setModelDrop] = useState<ModelDropState>({
     active: false,
     paths: [],
     error: null,
   });
 
-  // 自检可以直接传入路径。若两次加载重叠，只有最后一次可以更新界面。
-  const open = useCallback(
-    async (mode: Mode, path?: string, otherPath?: string) => {
-      const request = ++loadSequence;
-      latest.current = request;
-      const commit = (state: ModelLoad) => {
-        if (request === latest.current) setLoad(state);
-      };
+  const loadSource = useCallback(async (source: ModelSource) => {
+    const request = ++loadSequence;
+    latest.current = request;
+    setPickerError(null);
+    setLoad({ status: "loading" });
 
+    try {
+      const next: ModelLoad =
+        source.mode === "single"
+          ? {
+              mode: "single",
+              status: "ready",
+              request,
+              data: await openModel(source.path, request),
+            }
+          : {
+              mode: "diff",
+              status: "ready",
+              request,
+              data: await diffModels(source.left, source.right, request),
+            };
+      if (request !== latest.current) return;
+      lastOpened.current = source;
+      setLoad(next);
+    } catch (error) {
+      if (request !== latest.current) return;
+      const previous = lastOpened.current;
+      setLoad({
+        status: "error",
+        source,
+        error,
+        previous: previous && !sameSource(previous, source) ? previous : null,
+      });
+    }
+  }, []);
+
+  const open = useCallback(
+    async (mode: ModelMode) => {
+      if (picking.current) return;
+      picking.current = true;
+      const request = latest.current;
+      let source: ModelSource;
       try {
-        const left = path ?? (await pickFile(fileType.current));
-        if (request !== latest.current) return;
-        if (left === null) return commit({ mode, status: "idle" });
+        const left = await pickFile(fileType.current);
+        if (left === null || request !== latest.current) return;
         if (mode === "single") {
-          commit({ mode, status: "loading" });
-          commit({
-            mode,
-            request,
-            status: "ready",
-            data: await openModel(left, request),
-          });
-          return;
+          source = { mode, path: left };
+        } else {
+          const right = await pickFile(fileType.current);
+          if (right === null || request !== latest.current) return;
+          source = { mode, left, right };
         }
-        const right = otherPath ?? (await pickFile(fileType.current));
-        if (request !== latest.current) return;
-        if (right === null) return commit({ mode, status: "idle" });
-        commit({ mode, status: "loading" });
-        commit({
-          mode,
-          request,
-          status: "ready",
-          data: await diffModels(left, right, request),
-        });
       } catch (error) {
-        commit({ mode, status: "error", error });
+        if (request === latest.current) setPickerError({ mode, error });
+        return;
+      } finally {
+        picking.current = false;
       }
+      // Opening a dialog does not touch the current session. A drop or a
+      // completed selection starts the next load and supersedes pending pickers.
+      await loadSource(source);
     },
-    [],
+    [loadSource],
   );
 
   useEffect(() => {
@@ -129,11 +172,11 @@ export function useModelLoader() {
           return;
         }
         setModelDrop({ active: false, paths: [], error: null });
-        if (intent.kind === "single") {
-          void open("single", intent.path);
-        } else {
-          void open("diff", intent.left, intent.right);
-        }
+        void loadSource(
+          intent.kind === "single"
+            ? { mode: "single", path: intent.path }
+            : { mode: "diff", left: intent.left, right: intent.right },
+        );
       })
       .then((remove) => {
         if (disposed) remove();
@@ -148,25 +191,34 @@ export function useModelLoader() {
       disposed = true;
       unlisten?.();
     };
-  }, [open]);
+  }, [loadSource]);
 
   useEffect(() => {
     const w = window as Window & {
       __loomSelfCheckLoad?: (path: string) => Promise<void>;
       __loomSelfCheckDiff?: (left: string, right: string) => Promise<void>;
     };
-    w.__loomSelfCheckLoad = (path) => open("single", path);
-    w.__loomSelfCheckDiff = (left, right) => open("diff", left, right);
+    w.__loomSelfCheckLoad = (path) => loadSource({ mode: "single", path });
+    w.__loomSelfCheckDiff = (left, right) =>
+      loadSource({ mode: "diff", left, right });
     return () => {
       ++latest.current;
       delete w.__loomSelfCheckLoad;
       delete w.__loomSelfCheckDiff;
     };
-  }, [open]);
+  }, [loadSource]);
 
   const dismissModelDropError = useCallback(() => {
     setModelDrop((current) => ({ ...current, error: null }));
   }, []);
 
-  return { load, open, modelDrop, dismissModelDropError };
+  return {
+    load,
+    open,
+    loadSource,
+    pickerError,
+    dismissPickerError: () => setPickerError(null),
+    modelDrop,
+    dismissModelDropError,
+  };
 }

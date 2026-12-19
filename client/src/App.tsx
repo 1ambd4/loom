@@ -5,13 +5,16 @@ import {
   FolderOpen,
   GitCompareArrows,
   HardDrive,
+  History,
   PanelRight,
+  RotateCw,
   Workflow,
   TriangleAlert,
   Maximize2,
   Minus,
   Plus,
   Search,
+  X,
 } from "lucide-react";
 
 import { isMac } from "@/lib/platform";
@@ -40,7 +43,12 @@ import {
   storeShowAttributes,
   storeShowMinimap,
 } from "@/lib/preferences";
-import { useModelLoader, type ModelLoad } from "@/lib/useModelLoader";
+import {
+  useModelLoader,
+  type ModelLoad,
+  type ModelMode,
+  type ModelSource,
+} from "@/lib/useModelLoader";
 import type { BuildInfo, GraphView } from "@/types/loom";
 
 export function App(): JSX.Element {
@@ -52,9 +60,17 @@ export function App(): JSX.Element {
 }
 
 function AppContent(): JSX.Element {
-  const { app } = useMessages();
-  const { load, open, modelDrop, dismissModelDropError } = useModelLoader();
-  const { mode } = load;
+  const messages = useMessages();
+  const { app } = messages;
+  const {
+    load,
+    open,
+    loadSource,
+    pickerError,
+    dismissPickerError,
+    modelDrop,
+    dismissModelDropError,
+  } = useModelLoader();
   const busy = load.status === "loading";
   const views =
     load.status !== "ready"
@@ -219,11 +235,43 @@ function AppContent(): JSX.Element {
       </Toolbar>
 
       <main className="flex min-h-0 flex-1 flex-col">
+        {pickerError && (
+          <div className="flex shrink-0 items-center gap-2 border-b border-danger/25 bg-danger-subtle px-4 py-2">
+            <div role="alert" className="flex min-w-0 flex-1 items-start gap-2">
+              <TriangleAlert
+                className="mt-0.5 size-4 shrink-0 text-danger"
+                aria-hidden
+              />
+              <div className="min-w-0 break-words text-xs">
+                <p className="font-medium">{app.pickerFailed}</p>
+                <p>{describeCommandError(pickerError.error, messages)}</p>
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              onClick={() => open(pickerError.mode)}
+            >
+              {app.retryPicker}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-8 shrink-0"
+              aria-label={app.dismissPickerError}
+              onClick={dismissPickerError}
+            >
+              <X className="size-4" aria-hidden />
+            </Button>
+          </div>
+        )}
         <ContentArea
           load={load}
           searchRef={searchRef}
           graphRef={graphRef}
           onOpen={open}
+          onLoadSource={loadSource}
           sidebarOpen={sidebarOpen}
           setSidebarOpen={setSidebarOpen}
           profilePane={activeProfilePane}
@@ -237,7 +285,13 @@ function AppContent(): JSX.Element {
       </main>
 
       <StatusBar
-        left={<StatusLeft mode={mode} view={activeView} busy={busy} />}
+        left={
+          <StatusLeft
+            comparing={load.status === "ready" && load.mode === "diff"}
+            view={activeView}
+            busy={busy}
+          />
+        }
         right={
           activeView === null ? null : (
             <span className="tabular-nums">
@@ -260,6 +314,7 @@ const ContentArea = memo(function ContentArea({
   searchRef,
   graphRef,
   onOpen,
+  onLoadSource,
   onnxVersion,
   showAttributes,
   showMinimap,
@@ -271,7 +326,8 @@ const ContentArea = memo(function ContentArea({
   load: ModelLoad;
   searchRef: React.RefObject<() => void>;
   graphRef: React.RefObject<NetronGraphHandle>;
-  onOpen: (mode: ModelLoad["mode"]) => void;
+  onOpen: (mode: ModelMode) => void;
+  onLoadSource: (source: ModelSource) => void;
   sidebarOpen: boolean;
   setSidebarOpen: (show: boolean) => void;
   onScale: (scale: number) => void;
@@ -282,8 +338,7 @@ const ContentArea = memo(function ContentArea({
   profilePane: { request: number; sidebar: boolean } | null;
   setProfilePane: (pane: { request: number; sidebar: boolean } | null) => void;
 }): JSX.Element {
-  const messages = useMessages();
-  const { app } = messages;
+  const { app } = useMessages();
   if (load.status === "ready") {
     return load.mode === "single" ? (
       <SingleWorkspace
@@ -318,92 +373,133 @@ const ContentArea = memo(function ContentArea({
     );
   }
   if (load.status === "loading") return <Loading label={app.parsing} />;
-
-  const empty =
-    load.status === "error"
-      ? {
-          eyebrow: app.unreadable,
-          title: app.openFailed,
-          description: describeCommandError(load.error, messages),
-          action: app.pickAgain,
-        }
-      : load.mode === "diff"
-        ? {
-            eyebrow: app.comparison,
-            title: app.compareTitle,
-            description: app.compareIntro,
-            action: app.pickTwo,
-          }
-        : {
-            eyebrow: app.viewer,
-            title: app.welcomeTitle,
-            description: app.welcomeIntro,
-            action: app.openModel,
-          };
+  if (load.status === "error") {
+    return (
+      <LoadFailure load={load} onOpen={onOpen} onLoadSource={onLoadSource} />
+    );
+  }
   return (
     <EmptyState
-      icon={
-        load.status === "error" ? (
-          <TriangleAlert className="text-danger" />
-        ) : (
-          <Workflow />
-        )
-      }
-      eyebrow={empty.eyebrow}
-      title={empty.title}
-      description={empty.description}
+      icon={<Workflow />}
+      eyebrow={app.viewer}
+      title={app.welcomeTitle}
+      description={app.welcomeIntro}
       actions={
         <>
-          <Button onClick={() => onOpen(load.mode)} className="rounded-md">
+          <Button onClick={() => onOpen("single")} className="rounded-md">
             <FolderOpen className="size-4" />
-            {empty.action}
+            {app.openModel}
           </Button>
-          {load.status === "idle" && load.mode === "single" && (
-            <Button
-              variant="outline"
-              className="rounded-md"
-              onClick={() => onOpen("diff")}
-            >
-              <Columns2 className="size-4" />
-              {app.compareModels}
-            </Button>
-          )}
+          <Button
+            variant="outline"
+            className="rounded-md"
+            onClick={() => onOpen("diff")}
+          >
+            <Columns2 className="size-4" />
+            {app.compareModels}
+          </Button>
         </>
       }
       details={
-        load.status === "idle" ? (
-          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <Workflow className="size-3.5 text-primary" aria-hidden />
-              {app.graphVisualization}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <GitCompareArrows className="size-3.5 text-primary" aria-hidden />
-              {app.structuralDiff}
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <HardDrive className="size-3.5 text-primary" aria-hidden />
-              {app.localAnalysis}
-            </span>
-          </div>
-        ) : null
+        <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <Workflow className="size-3.5 text-primary" aria-hidden />
+            {app.graphVisualization}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <GitCompareArrows className="size-3.5 text-primary" aria-hidden />
+            {app.structuralDiff}
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <HardDrive className="size-3.5 text-primary" aria-hidden />
+            {app.localAnalysis}
+          </span>
+        </div>
       }
     />
   );
 });
 
+function LoadFailure({
+  load: { source, previous, error },
+  onOpen,
+  onLoadSource,
+}: {
+  load: Extract<ModelLoad, { status: "error" }>;
+  onOpen: (mode: ModelMode) => void;
+  onLoadSource: (source: ModelSource) => void;
+}): JSX.Element {
+  const messages = useMessages();
+  const { app } = messages;
+  return (
+    <EmptyState
+      icon={<TriangleAlert className="text-danger" />}
+      eyebrow={app.unreadable}
+      title={app.openFailed}
+      description={
+        <span role="alert">{describeCommandError(error, messages)}</span>
+      }
+      actions={
+        <>
+          <Button onClick={() => onLoadSource(source)} className="rounded-md">
+            <RotateCw className="size-4" aria-hidden />
+            {app.retryLoad}
+          </Button>
+          <Button
+            variant="outline"
+            className="rounded-md"
+            onClick={() => onOpen(source.mode)}
+          >
+            <FolderOpen className="size-4" aria-hidden />
+            {app.pickAgain}
+          </Button>
+          {previous && (
+            <Button
+              variant="outline"
+              className="rounded-md"
+              onClick={() => onLoadSource(previous)}
+              aria-describedby="reopen-workspace-hint"
+            >
+              <History className="size-4" aria-hidden />
+              {app.reopenWorkspace}
+            </Button>
+          )}
+        </>
+      }
+      details={
+        <div className="space-y-3 text-xs text-muted-foreground">
+          <div>
+            <p className="mb-1 font-medium">{app.attemptedFiles}</p>
+            <ul className="space-y-1 font-mono [overflow-wrap:anywhere]">
+              {source.mode === "single" ? (
+                <li>{source.path}</li>
+              ) : (
+                <>
+                  <li>A · {source.left}</li>
+                  <li>B · {source.right}</li>
+                </>
+              )}
+            </ul>
+          </div>
+          {previous && <p id="reopen-workspace-hint">{app.reopenHint}</p>}
+        </div>
+      }
+    />
+  );
+}
+
 /** 状态栏左侧内容：随模式与加载态变化。 */
 function StatusLeft(props: {
   busy: boolean;
-  mode: ModelLoad["mode"];
+  comparing: boolean;
   view: GraphView | null;
 }): JSX.Element {
   const { app } = useMessages();
-  const { mode, view } = props;
+  const { comparing, view } = props;
   if (view === null) {
     return <span>{props.busy ? app.loading : app.ready}</span>;
   }
-  if (mode === "diff") return <span>{app.comparison}</span>;
+  if (comparing) return <span>{app.comparison}</span>;
   const { file_name, ir_version, opsets } = view.meta;
   const standard = opsets.find((o) => !o.domain || o.domain === "ai.onnx");
   return (
