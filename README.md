@@ -2,6 +2,16 @@
 
 A desktop app for viewing and comparing ONNX models.
 
+## Screenshots
+
+Compare two versions of the [example model](example/) side by side, with added, removed, and changed operators highlighted.
+
+![Loom comparing two Mini ResNet graphs with highlighted changes and a comparison overview](doc/images/model-comparison.png)
+
+Explore operator hotspots and the inference timeline from an ONNX Runtime profile.
+
+![Loom showing a profiled Mini ResNet graph, inference timeline, and operator hotspots](doc/images/model-profiling.png)
+
 ## Development
 
 You'll need Rust 1.92 or later, Node.js 22.12 or later, pnpm 12.29, and Tauri 2.
