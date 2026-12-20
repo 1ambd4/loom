@@ -206,21 +206,7 @@ export const zh = {
     op_type: "同算子类型兜底配对",
     overview: "对比概览",
     identical: "在已比较的范围内未发现差异",
-    comparisonScope: "比较范围",
-    comparedScope:
-      "已检查：算子结构与连线、图输入输出、主图权重、本地函数及选定的模型信息。",
     incomplete: "对比未覆盖全部内容",
-    uncomparedScope: "未比较或未验证",
-    uncomparedSides: (left: number, right: number) =>
-      `A：${left} 项 · B：${right} 项`,
-    uncomparedKinds: {
-      training_graphs: "训练图",
-      device_configurations: "多设备配置",
-      nested_weights: "子图权重",
-      tensor_attribute_data: "无法核实的张量属性数据",
-      unknown_fields: "当前 ONNX schema 未识别的字段",
-      invalid_definitions: "缺少名称或重复定义的权重与本地函数",
-    },
     functionChanges: "本地函数变化",
     sparseWeight: "稀疏",
     sparseValues: "已存储的值",
@@ -240,7 +226,6 @@ export const zh = {
     valueChanges: "另有值节点变化：",
     valueTypes: "图输入 / 输出 / 权重",
     weights: "权重变化",
-    metadata: "模型信息差异",
     graphPorts: "图输入 / 输出",
     graphInput: "图输入",
     graphOutput: "图输出",
@@ -273,20 +258,6 @@ export const zh = {
     match: "配对：",
     attributeChanges: (count: number) => `${count} 个属性变化`,
     inputChanges: (count: number) => `${count} 个输入变化`,
-    irVersion: "IR 版本",
-    opset: "opset",
-    opsetVersion: "opset 版本",
-    metadataChanged: (
-      field: string,
-      name: string | null,
-      left: string,
-      right: string,
-    ) =>
-      `${field}不同：${name === null ? "" : `${name} `}左 ${left} / 右 ${right}`,
-    metadataLeft: (field: string, name: string | null, value: string) =>
-      `${field} 只在左侧：${name === null ? "" : `${name} `}${value}`,
-    metadataRight: (field: string, name: string | null, value: string) =>
-      `${field} 只在右侧：${name === null ? "" : `${name} `}${value}`,
   },
   inspector: {
     operator: "算子",

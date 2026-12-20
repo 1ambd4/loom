@@ -264,17 +264,15 @@ describe("App", () => {
   it("switches an open comparison to English and remembers the choice", async () => {
     const view = fakeDiffView();
     view.right.nodes[1].weightStatus = ["changed"];
-    view.summary.meta_notes = [
-      { kind: "opset", name: "ai.onnx", left: "17", right: "18" },
-    ];
     openDialog.mockResolvedValueOnce(view.left.meta.path).mockResolvedValueOnce(view.right.meta.path);
     diffModels.mockResolvedValueOnce(view);
 
     const { unmount } = render(<App />);
     fireEvent.click(toolbarButton("对比模型"));
-    fireEvent.click(await screen.findByText("模型信息差异"));
-    const metadata = screen.getByText(/opset 版本不同/).closest("details");
-    expect(metadata?.open).toBe(true);
+    const nodeChanges = await screen.findByText("节点变化");
+    const group = nodeChanges.closest("details");
+    fireEvent.click(nodeChanges);
+    expect(group?.open).toBe(true);
 
     const weightSelector = ".netron-graph .weight-changed title";
     const nodeSelector = ".netron-graph .diff-added > title";
@@ -287,8 +285,8 @@ describe("App", () => {
 
     expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
     expect(toolbarButton("Compare models")).toBeVisible();
-    expect(screen.getByText("Opset version changed: ai.onnx · 17 → 18").closest("details")).toBe(metadata);
-    expect(metadata?.open).toBe(true);
+    expect(screen.getByText("Node changes").closest("details")).toBe(group);
+    expect(group?.open).toBe(true);
     expect(document.querySelector(weightSelector)).toHaveTextContent("Changed weight · W");
     expect(document.querySelector(nodeSelector)).toBe(nodeTitle);
     expect(nodeTitle).toHaveTextContent("Added · Add");

@@ -16,7 +16,6 @@ import { DetailGroup } from "@/components/panels/DetailGroup";
 import { cn } from "@/lib/utils";
 import type {
   FunctionDiffView,
-  MetaNote,
   NodeChangeView,
   NodeKind,
   PortChangeView,
@@ -205,26 +204,6 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
           )}
         </section>
 
-        <DetailGroup
-          title={diff.comparisonScope}
-          initiallyOpen={summary.uncompared.length > 0}
-        >
-          <p className="text-xs text-muted-foreground">{diff.comparedScope}</p>
-          {summary.uncompared.length > 0 && (
-            <>
-              <p className="mt-2 text-xs font-medium">{diff.uncomparedScope}</p>
-              <ul className="mt-1 space-y-1 text-xs text-muted-foreground">
-                {summary.uncompared.map(({ kind, left, right }) => (
-                  <li key={kind}>
-                    {diff.uncomparedKinds[kind]} ·{" "}
-                    {diff.uncomparedSides(left, right)}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </DetailGroup>
-
         {functions.length > 0 && (
           <DetailGroup title={diff.functionChanges} count={functions.length}>
             <PagedList
@@ -273,22 +252,6 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
               selectedId={expandedWeightId}
               onSelect={onSelectWeight}
               onSelectConsumer={onSelectConsumer}
-            />
-          </DetailGroup>
-        )}
-
-        {summary.meta_notes.length > 0 && (
-          <DetailGroup title={diff.metadata} count={summary.meta_notes.length}>
-            <PagedList
-              label={diff.metadata}
-              items={summary.meta_notes}
-              rowKey={(note) => JSON.stringify([note.kind, note.name])}
-              className="space-y-1"
-              render={(note) => (
-                <p className="break-words text-xs text-muted-foreground">
-                  {formatMetaNote(note, diff)}
-                </p>
-              )}
             />
           </DetailGroup>
         )}
@@ -354,21 +317,6 @@ export function DiffSummaryPanel(props: DiffSummaryPanelProps): JSX.Element {
       </div>
     </div>
   );
-}
-
-function formatMetaNote(note: MetaNote, diff: Messages["diff"]): string {
-  const { kind, name, left, right } = note;
-  const field =
-    kind === "ir_version"
-      ? diff.irVersion
-      : kind === "opset"
-        ? diff.opsetVersion
-        : kind;
-  const fieldName = kind === "opset" ? diff.opset : field;
-  if (left === null)
-    return right === null ? "" : diff.metadataRight(fieldName, name, right);
-  if (right === null) return diff.metadataLeft(fieldName, name, left);
-  return diff.metadataChanged(field, name, left, right);
 }
 
 function weightShape(weight: WeightTensorView | null): string {

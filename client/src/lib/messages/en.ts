@@ -223,22 +223,7 @@ export const en = {
     op_type: "Matched by operator type",
     overview: "Comparison overview",
     identical: "No differences found in the items compared",
-    comparisonScope: "Comparison scope",
-    comparedScope:
-      "Checked: operators and connections, graph inputs and outputs, main graph weights, local functions, and selected model metadata.",
     incomplete: "Some content could not be compared",
-    uncomparedScope: "Not compared or unverified",
-    uncomparedSides: (left: number, right: number) =>
-      `A: ${left} · B: ${right}`,
-    uncomparedKinds: {
-      training_graphs: "Training graphs",
-      device_configurations: "Multi-device configurations",
-      nested_weights: "Subgraph weights",
-      tensor_attribute_data: "Unverified tensor attribute data",
-      unknown_fields: "Fields unknown to the current ONNX schema",
-      invalid_definitions:
-        "Unnamed or duplicate weight and local function definitions",
-    },
     functionChanges: "Local function changes",
     sparseWeight: "Sparse",
     sparseValues: "Stored values",
@@ -261,7 +246,6 @@ export const en = {
     valueChanges: "Value node changes:",
     valueTypes: "Graph inputs / outputs / weights",
     weights: "Weight changes",
-    metadata: "Model metadata changes",
     graphPorts: "Graph inputs / outputs",
     graphInput: "Graph input",
     graphOutput: "Graph output",
@@ -297,20 +281,6 @@ export const en = {
       `${count} ${count === 1 ? "attribute change" : "attribute changes"}`,
     inputChanges: (count: number) =>
       `${count} ${count === 1 ? "input change" : "input changes"}`,
-    irVersion: "IR version",
-    opset: "Opset",
-    opsetVersion: "Opset version",
-    metadataChanged: (
-      field: string,
-      name: string | null,
-      left: string,
-      right: string,
-    ) =>
-      `${field} changed: ${name === null ? "" : `${name} · `}${left} → ${right}`,
-    metadataLeft: (field: string, name: string | null, value: string) =>
-      `${field} only on the left: ${name === null ? "" : `${name} · `}${value}`,
-    metadataRight: (field: string, name: string | null, value: string) =>
-      `${field} only on the right: ${name === null ? "" : `${name} · `}${value}`,
   },
   inspector: {
     operator: "Operator",

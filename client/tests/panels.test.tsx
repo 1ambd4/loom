@@ -327,7 +327,7 @@ describe("DiffSummaryPanel", () => {
       />,
     );
     expect(screen.getByText("对比未覆盖全部内容")).toBeVisible();
-    expect(screen.getByText("训练图 · A：1 项 · B：0 项")).toBeVisible();
+    expect(screen.queryByText("比较范围")).not.toBeInTheDocument();
     expect(screen.queryByText("在已比较的范围内未发现差异")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("本地函数变化"));
     expect(screen.getByText("local.test::Activation (v2)")).toBeVisible();
@@ -587,16 +587,6 @@ describe("DiffSummaryPanel", () => {
     expect(onSelect).toHaveBeenCalledWith("a3");
   });
 
-  it("展示模型元信息差异", () => {
-    render(
-      <DiffSummaryPanel
-        summary={summary({ meta_notes: [{ kind: "opset", name: "ai.onnx", left: "17", right: "18" }] })}
-        changes={[]}
-      />,
-    );
-    expect(screen.getByText(/opset 版本不同/)).toBeInTheDocument();
-  });
-
   it("diff 分区默认折叠，与单模型信息栏一致", () => {
     const onSelect = vi.fn();
     render(
@@ -625,7 +615,7 @@ describe("DiffSummaryPanel", () => {
     expect(groups.length).toBeGreaterThan(0);
     expect(groups.every((group) => !group.open)).toBe(true);
     expect(groups.map((group) => group.querySelector("summary")?.textContent)).toEqual(
-      expect.arrayContaining(["权重变化1", "模型信息差异1", "节点变化1", "新增节点1"]),
+      ["权重变化1", "节点变化1", "新增节点1"],
     );
     const weightRow = screen.queryByRole("button", { name: /conv.weight/ });
     expect(weightRow).not.toBeVisible();
