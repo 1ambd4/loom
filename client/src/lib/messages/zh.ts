@@ -24,9 +24,6 @@ export const zh = {
     reopenHint: "重新打开时会从磁盘读取上次的模型文件。",
     comparison: "模型对比",
     viewer: "ONNX 模型查看与对比",
-    welcomeTitle: "探索你的模型结构",
-    welcomeIntro:
-      "浏览计算图、检查算子与权重，或并排比较两个版本，快速定位每一处变化。",
     graphVisualization: "计算图可视化",
     structuralDiff: "结构差异定位",
     localAnalysis: "本地只读分析",

@@ -27,9 +27,6 @@ export const en = {
     reopenHint: "Reopening reads the previous model files from disk.",
     comparison: "Model comparison",
     viewer: "ONNX model viewer and comparison tool",
-    welcomeTitle: "Explore your model's structure",
-    welcomeIntro:
-      "Browse computation graphs, inspect operators and weights, or compare two versions side by side to see what changed.",
     graphVisualization: "Graph visualization",
     structuralDiff: "Structural diffs",
     localAnalysis: "Local, read-only analysis",

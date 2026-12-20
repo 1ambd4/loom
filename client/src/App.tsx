@@ -382,8 +382,6 @@ const ContentArea = memo(function ContentArea({
     <EmptyState
       icon={<Workflow />}
       eyebrow={app.viewer}
-      title={app.welcomeTitle}
-      description={app.welcomeIntro}
       actions={
         <>
           <Button onClick={() => onOpen("single")} className="rounded-md">
