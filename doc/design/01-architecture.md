@@ -1,56 +1,19 @@
-# 从 ONNX 文件到双图对比
+# Loom 架构
 
-[模型命令](../../client/src-tauri/src/commands/model.rs)在后台线程读取、解析和比较文件。打开或对比时，桌面端只发送绘图、搜索所需字段和对比汇总；Rust 保留当前工作区的模型和图。新的加载开始时释放旧工作区，切换节点或展开张量时复用当前模型。
+[loom-onnx](../../crates/loom-onnx/src/model.rs) 保留原始字节和解码后的 Protobuf 消息，详见[字段读取与保真](../research/03-proto-fidelity.md)。[loom-ir](../../crates/loom-ir/src/graph.rs) 为主图的算子和值建索引，记录生产者、输出槽位和消费者。权重数据仍由模型持有。
 
-[前端加载器](../../client/src/lib/useModelLoader.ts)在收齐文件路径后才发起加载，取消任一次文件选择不会替换当前工作区。加载失败时，用户可以直接重试本次选择，也可以从磁盘重新打开上次成功加载的单图或双图；前端仅记录上次的路径，重新打开会创建新的会话。
+## 加载与渲染
 
-| Tauri 命令 | 输入 | Rust 处理过程 | 前端收到的结果 |
-| --- | --- | --- | --- |
-| `open_model` | 一个文件路径 | 解析模型，构建图，生成单侧视图 | `GraphView<NodeSummary>` 和会话编号 |
-| `diff_models` | 左、右文件路径 | 分别构建图，配对节点，汇总差异与布局数据 | `DiffView<NodeSummary>` 和会话编号 |
-| `node_detail` | 会话、A/B 侧、节点 ID | 根据该侧模型的原始节点索引生成详情 | 单个 `NodeDetail` |
-| `tensor_preview` | 会话、A/B 侧、张量标识 | 从已解析模型中读取有界预览 | 预览数值 |
+[模型命令](../../client/src-tauri/src/commands/model.rs)在后台线程读取、解析和比较模型。`open_model` 和 `diff_models` 返回绘图与搜索用的摘要和会话编号，对比命令还返回差异。`node_detail` 和 `tensor_preview` 从当前会话按需读取详情，避免重新解析文件。开始加载新模型时会先释放旧工作区。[前端加载器](../../client/src/lib/useModelLoader.ts)取消选文件时保留当前工作区；加载失败时可以重试，也可以按上次成功的路径重新打开模型。
 
-## 模型和图各自保存什么
+[性能分析](../../client/src-tauri/src/commands/profile.rs)通过 `read_profile` 让 Rust 解析和筛选 ONNX Runtime / Chrome trace 事件。前端用结构化结果[识别推理运行、关联图节点并汇总热点](../../client/src/lib/profiling.ts)。生成示例 trace 的方法见[示例说明](../../example/README.md)。
 
-[loom-onnx](../../crates/loom-onnx/src/model.rs) 保留文件原始字节与动态 Protobuf 消息。构建时 [build.rs](../../crates/loom-onnx/build.rs) 用 protox 编译仓库内的 ONNX schema，无需单独安装 protoc。模型的 `ir_version`、各域的 opset 和 Loom 内嵌的 schema 版本分别描述不同信息，详见[字段与版本](../research/03-proto-fidelity.md)。
+[loom-view](../../crates/loom-view/src/view.rs) 为两侧配对节点分配共享 ID，前端据此计算[双图布局](../research/01-netron-render.md)。同一对节点间的多条张量连接可合并成一条绘制路线，差异列表仍保留具体的输入槽位。修改返回字段时同步检查 [Rust DTO](../../crates/loom-view/src/dto.rs) 和 [TypeScript 类型](../../client/src/types/loom.ts)。
 
-[loom-ir](../../crates/loom-ir/src/graph.rs) 为算子和值分配 `NodeId` 与 `ValueId`。沿值的生产者和消费者可以双向遍历图。图中保留权重的类型、维度和存储信息，实际数据由模型持有。因此构建对比视图时需要同时传入模型和图。
+## 比较规则与范围
 
-## 两个算子如何配对
+- [算子与连线](../../crates/loom-diff/src/diff.rs)：依次按深层签名、局部签名和算子域及类型寻找匹配，未配对的算子列为新增或删除。逐槽比较输入：图输入和权重按名称识别，内部张量按已配对的生产者及其输出槽位识别。内部张量改名本身不算改接，交换两个输入或改接另一个输出槽位会报告差异。图的输入输出按名称配对，比较类型与形状，并检查图输出是否改接。
+- [权重](../../crates/loom-view/src/view/weights.rs)：独立于算子配对，按名称比较主图的 initializer。外部数据按各自模型所在目录解析路径，并分块比较引用区间；稀疏张量分别比较逻辑形状、存储值和索引。列出已确认的变化，并标出无法验证的部分。
+- [本地函数](../../crates/loom-view/src/view/functions.rs)：按域、名称和重载配对，比较定义。
 
-[签名](../../crates/loom-diff/src/signature.rs)描述算子、属性和输入槽位的来源种类。深层签名还包含上游生产者的信息。[配对算法](../../crates/loom-diff/src/diff.rs)分步缩小候选范围。
-
-1. 先配对签名完全一致的节点。
-2. 对重复出现的同类算子，利用已配对的生产者和消费者消除歧义，保证一对一匹配。
-3. 如果拓扑关系足以确定对应的同类算子，记录属性或输入变化。证据不足的候选分别列为删除和新增。
-
-配对后逐槽比较输入。图输入和 initializer 按名称识别，内部张量按已配对的生产者和输出槽位识别。因此临时张量改名不会影响连线，但调换减法的两个操作数、把输入改接到同一算子的另一个输出，都会产生差异。图输入输出另按名称比较类型和形状；同名输出改接也会列出原、新来源。
-
-## 为什么算子没变，权重仍有差异
-
-权重内容不参与节点签名。[loom-view](../../crates/loom-view/src/view.rs) 在配对完成后用 [`weight_changes`](../../crates/loom-view/src/view/weights.rs) 按名称对齐主图的 initializer。仅修改卷积权重时，卷积算子可以保持原配对，权重报告中会出现一条变化记录。
-
-| 数据 | 比较方式 |
-| --- | --- |
-| 基本信息 | 检查类型、形状、存储方式和图输出身份 |
-| 内联数据 | 两侧都能解码时比较完整内容，界面最多预览前四个值 |
-| 外部数据 | 以各自模型的目录为基准解析路径，校验长度并分块比较引用区间 |
-| 稀疏权重 | 比较整体形状、存储值和索引；预览只显示存储值，不展开完整张量 |
-| 分段、缺失数据或无法解码的内容 | 标记为“内容未验证”，按潜在变化列出 |
-
-## 本地函数与比较范围
-
-[本地函数](../../crates/loom-view/src/view/functions.rs)按域、名称和重载匹配，单独报告定义的新增、删除和变化。比较函数体节点、参数、属性和 opset；声明列表的顺序不影响匹配。这是定义对比，不执行推理，也不判断不同写法是否行为等价。
-
-「比较范围」列出已检查的项目和两侧未覆盖的内容。训练图、多设备配置、主图内控制流子图的权重、无法核实的张量属性数据、未知 protobuf 字段及无效定义会阻止显示绿色的「未发现差异」。已确认的差异仍照常列出；未验证的权重单独列出，不为其数值内容标记已确认的变化。
-
-## 视图与渲染的边界
-
-Rust 为配对节点生成共享 ID，权重报告也用这些 ID 指向消费算子。常规权重显示在算子的输入行，符合折叠条件的常量也会并入输入行。对比时有变化的 `Constant` 保留为独立节点。
-
-同一对节点间的多个张量连接仍合并为一条绘制路线。只要其中一个槽位改接，两侧共有的路线就会高亮；新增或删除的路线保持对应的颜色。差异列表保留每个变化槽位的具体来源。
-
-修改返回字段时同步检查 [Rust DTO](../../crates/loom-view/src/dto.rs) 和 [TypeScript 类型](../../client/src/types/loom.ts)。前端在实际字体和窗口环境中测量节点，再计算[并集布局](../research/01-netron-render.md)。
-
-从仓库根目录运行 `cargo test -p loom-diff -p loom-view`，可单独验证节点配对、权重比较和视图汇总。
+[比较范围](../../crates/loom-view/src/view/coverage.rs)列出未覆盖项，例如训练图、控制流子图的权重和无法识别的 Protobuf 字段。有未覆盖项、未验证权重或图问题时，界面不会显示「未发现差异」。对比过程不执行推理，也不判断模型行为是否等价。
