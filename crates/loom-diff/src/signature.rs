@@ -18,6 +18,8 @@
 
 use loom_ir::{AttributeValue, Graph, Node, NodeId, ValueId};
 
+use crate::defaults::is_explicit_default;
+
 /// FNV-1a 64 位。
 ///
 /// 选它是因为：无依赖、无随机种子、实现短到可以一眼看完、雪崩性够用。
@@ -113,6 +115,10 @@ impl NodeSignatures {
     /// 递归会爆栈；这里显式维护栈，深度只受内存限制。
     #[must_use]
     pub fn compute(graph: &Graph) -> Self {
+        Self::compute_with_defaults(graph, graph.onnx_opset)
+    }
+
+    pub(crate) fn compute_with_defaults(graph: &Graph, default_opset: Option<i64>) -> Self {
         let node_count = graph.nodes.len();
         let mut input_kinds: Vec<Vec<ValueKind>> = Vec::with_capacity(node_count);
         let mut local: Vec<u64> = Vec::with_capacity(node_count);
@@ -127,7 +133,7 @@ impl NodeSignatures {
                     Some(value_id) => classify(graph, *value_id),
                 })
                 .collect();
-            let signature = local_signature(node, &kinds);
+            let signature = local_signature(node, &kinds, default_opset);
             input_kinds.push(kinds);
             local.push(signature);
         }
@@ -220,7 +226,7 @@ pub fn classify(graph: &Graph, value: ValueId) -> ValueKind {
 ///
 /// **不含输入来源**，这样的好处是"上游变了但本节点算子属性没变"的节点
 /// 仍然能在二级匹配里配上。
-fn local_signature(node: &Node, kinds: &[ValueKind]) -> u64 {
+fn local_signature(node: &Node, kinds: &[ValueKind], default_opset: Option<i64>) -> u64 {
     let mut hasher = Hash::new();
     hasher
         .str(&node.domain)
@@ -232,9 +238,13 @@ fn local_signature(node: &Node, kinds: &[ValueKind]) -> u64 {
     hasher.slice(kinds, |hasher, kind| {
         hasher.u64(u64::from(!matches!(kind, ValueKind::Empty)));
     });
-    hasher.u64(node.attributes.len() as u64);
     // 属性按名字排序，避免声明顺序影响签名。
-    let mut attributes: Vec<&loom_ir::Attribute> = node.attributes.iter().collect();
+    let mut attributes: Vec<_> = node
+        .attributes
+        .iter()
+        .filter(|a| !is_explicit_default(default_opset, node, &a.name, &a.value))
+        .collect();
+    hasher.u64(attributes.len() as u64);
     attributes.sort_by(|left, right| left.name.cmp(&right.name));
     for attribute in attributes {
         hasher.str(&attribute.name);

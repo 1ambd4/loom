@@ -233,6 +233,9 @@ pub enum GraphIssue {
 pub struct Graph {
     /// 图名。
     pub name: String,
+    /// ONNX 标准域的 opset；用于判断算子属性的默认值。
+    #[serde(skip)]
+    pub onnx_opset: Option<i64>,
     /// 节点，**顺序与原图一致**。
     pub nodes: Vec<Node>,
     /// 值，按首次出现顺序。
@@ -320,15 +323,14 @@ impl Graph {
     pub fn from_model(model: &loom_onnx::Model) -> crate::Result<Self> {
         Ok(Self::from_proto_with_opsets(
             model.graph()?,
-            None,
+            Some(&model.opsets()),
             GraphScope::TopLevel,
         ))
     }
 
     /// 从一个 `GraphProto` 构建成**子图**。
     ///
-    /// `opsets` 目前不参与构建（留给将来的算子 schema 查询），
-    /// 保留参数是为了子图递归时能带上外层作用域的 opset。
+    /// 若直接构建子图，可传入其作用域的 opset 导入。
     #[must_use]
     pub fn from_proto(
         proto: &DynamicMessage,
@@ -339,7 +341,7 @@ impl Graph {
 
     fn from_proto_with_opsets(
         proto: &DynamicMessage,
-        _opsets: Option<&loom_onnx::opset_meta::OpsetSet>,
+        opsets: Option<&loom_onnx::opset_meta::OpsetSet>,
         scope: GraphScope,
     ) -> Self {
         let mut builder = Builder::new(tensor::get_string(proto, "name"), scope);
@@ -369,6 +371,7 @@ impl Graph {
         builder.finish(
             tensor::get_string(proto, "doc_string"),
             tensor::get_entries(proto, "metadata_props"),
+            opsets.and_then(loom_onnx::opset_meta::OpsetSet::default_version),
         )
     }
 }
@@ -574,7 +577,12 @@ impl Builder {
         );
     }
 
-    fn finish(self, doc_string: String, metadata: Vec<(String, String)>) -> Graph {
+    fn finish(
+        self,
+        doc_string: String,
+        metadata: Vec<(String, String)>,
+        onnx_opset: Option<i64>,
+    ) -> Graph {
         // 「声明了但没人生产、也不是图输入/initializer」的值：
         // - 顶层图：真正的坏模型（graph.output 指向一个不存在的值）→ issue
         // - 子图：这是合法的**闭包引用**（If/Loop 的 body 读外层作用域的值），
@@ -599,6 +607,7 @@ impl Builder {
 
         Graph {
             name: self.name,
+            onnx_opset,
             nodes: self.nodes,
             values: self.values,
             edges: self.edges,

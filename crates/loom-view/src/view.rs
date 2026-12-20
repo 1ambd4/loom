@@ -412,6 +412,7 @@ fn match_kind(method: MatchMethod) -> MatchKind {
     match method {
         MatchMethod::Anchor => MatchKind::Anchor,
         MatchMethod::Exact => MatchKind::Exact,
+        MatchMethod::Named => MatchKind::Named,
         MatchMethod::Local => MatchKind::Local,
         MatchMethod::OpType => MatchKind::OpType,
     }

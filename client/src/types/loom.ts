@@ -321,7 +321,7 @@ export interface GraphView<D = NodeSummary> {
 // ---------------------------------------------------------------------------
 
 /** 配对方式，即「为什么这两个节点被认为是同一个」。 */
-export type MatchKind = "anchor" | "exact" | "local" | "op_type";
+export type MatchKind = "anchor" | "exact" | "named" | "local" | "op_type";
 
 /** 一条属性变化。 */
 export interface AttrChangeView {

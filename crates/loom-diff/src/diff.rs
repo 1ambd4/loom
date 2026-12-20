@@ -2,11 +2,12 @@
 //!
 //! # 配对策略
 //!
-//! 1. 完全相同的节点签名（含输入来源的种类）先配。
-//! 2. 同算子、同属性的节点，反复用已经确定的**生产者和消费者配对**
+//! 1. 完全相同的节点签名（含输入子树）先配。
+//! 2. 若算子、节点名和有序的输入输出张量名在两边唯一对应，用它们确定配对。
+//! 3. 同算子、同属性的节点，反复用已经确定的**生产者和消费者配对**
 //!    消除歧义。候选可能被换序或拆分，所以按整组选一一对应，
 //!    而不是让每个节点抢占右侧第一个同类型节点。
-//! 3. 仍未配上的节点，如果已经通过唯一或占优的拓扑关系确定为同一个节点，
+//! 4. 仍未配上的节点，如果已经通过唯一或占优的拓扑关系确定为同一个节点，
 //!    再按同算子配对并报告属性或输入的修改；缺少拓扑证据的同型候选
 //!    留在两边，分别作为删除和新增。
 //!
@@ -24,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use loom_ir::{AttributeValue, Graph, Node, NodeId, ValueId};
 
+use crate::defaults::is_explicit_default;
 use crate::signature::{classify, NodeSignatures, ValueKind};
 
 /// 哪一侧。
@@ -66,6 +68,8 @@ pub enum MatchMethod {
     Anchor,
     /// deep 签名相同（输入子树完全同构）。
     Exact,
+    /// 同算子、节点名和有序的输入输出张量名在两边唯一对应。
+    Named,
     /// local 签名相同（算子与属性相同，但拓扑变了）。
     Local,
     /// 兜底：同算子类型。
@@ -79,6 +83,7 @@ impl MatchMethod {
         match self {
             Self::Anchor => "anchor",
             Self::Exact => "exact",
+            Self::Named => "named",
             Self::Local => "local",
             Self::OpType => "op",
         }
@@ -88,9 +93,9 @@ impl MatchMethod {
 /// 配对后节点的差异状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeStatus {
-    /// 两边都有且签名完全相同。
+    /// 两边都有，配对后未发现节点变化。
     Same,
-    /// 两边都有，但属性或输入/输出数量变了。
+    /// 两边都有，但算子、属性或连接变了。
     Changed(NodeChange),
     /// 只在左侧。
     Removed,
@@ -244,8 +249,10 @@ pub struct DiffCounts {
 /// 拓扑只在候选组内部作比较，不把右侧的候选和左侧的无关节点配对。
 #[must_use]
 pub fn diff(left: &Graph, right: &Graph) -> Diff {
-    let left_signatures = NodeSignatures::compute(left);
-    let right_signatures = NodeSignatures::compute(right);
+    // Only elide defaults supported by the schemas on both sides.
+    let default_opset = left.onnx_opset.zip(right.onnx_opset).map(|(l, r)| l.min(r));
+    let left_signatures = NodeSignatures::compute_with_defaults(left, default_opset);
+    let right_signatures = NodeSignatures::compute_with_defaults(right, default_opset);
 
     let mut matching = Matching::default();
 
@@ -261,6 +268,22 @@ pub fn diff(left: &Graph, right: &Graph) -> Diff {
         .filter(|g| g.left.len() > 1 && g.right.len() > 1)
         .collect();
     while matching.match_groups(left, right, duplicates.iter().copied(), MatchMethod::Exact) {}
+
+    // An optimizer can change producers and consumers while keeping the node's
+    // identity and ports. Prefer that evidence over arbitrary declaration order.
+    let named = candidate_groups(
+        left.nodes.iter().map(|node| named_ports(left, node)),
+        right.nodes.iter().map(|node| named_ports(right, node)),
+    );
+    for (key, group) in named {
+        let (Some(_), [li], [ri]) = (key, &group.left[..], &group.right[..]) else {
+            continue;
+        };
+        if !matching.partners.contains_key(&NodeId(*li as u32)) && !matching.used_right.contains(ri)
+        {
+            matching.add(*li, *ri, MatchMethod::Named);
+        }
+    }
 
     // 完全对称且数量一致的剩余分支按原图顺序配对。
     for group in deep.values().filter(|g| g.left.len() > 1) {
@@ -287,7 +310,7 @@ pub fn diff(left: &Graph, right: &Graph) -> Diff {
         used_right,
     } = matching;
     for pair in &mut pairs {
-        let change = compare_nodes(left, right, pair, &partners);
+        let change = compare_nodes(left, right, pair, &partners, default_opset);
         pair.status = if change.is_empty() {
             NodeStatus::Same
         } else {
@@ -320,6 +343,47 @@ pub fn diff(left: &Graph, right: &Graph) -> Diff {
         inputs,
         outputs,
     }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct NamedPorts<'a> {
+    domain: &'a str,
+    op_type: &'a str,
+    overload: &'a str,
+    name: &'a str,
+    inputs: Vec<Option<&'a str>>,
+    outputs: Vec<&'a str>,
+}
+
+fn named_ports<'a>(graph: &'a Graph, node: &'a Node) -> Option<NamedPorts<'a>> {
+    if node.name.is_empty() || node.outputs.is_empty() {
+        return None;
+    }
+    let name = |id| {
+        graph
+            .value(id)
+            .map(|v| v.name.as_str())
+            .filter(|s| !s.is_empty())
+    };
+    Some(NamedPorts {
+        domain: &node.domain,
+        op_type: &node.op_type,
+        overload: &node.overload,
+        name: &node.name,
+        inputs: node
+            .inputs
+            .iter()
+            .map(|slot| match slot {
+                Some(id) => name(*id).map(Some),
+                None => Some(None),
+            })
+            .collect::<Option<_>>()?,
+        outputs: node
+            .outputs
+            .iter()
+            .map(|id| name(*id))
+            .collect::<Option<_>>()?,
+    })
 }
 
 #[derive(Default)]
@@ -526,6 +590,7 @@ mod topology_tests {
     fn graph(nodes: &[(&str, &str)]) -> Graph {
         let mut graph = Graph {
             name: "g".into(),
+            onnx_opset: None,
             nodes: Vec::new(),
             values: Vec::new(),
             edges: Vec::new(),
@@ -902,6 +967,102 @@ mod topology_tests {
         }
     }
 
+    fn pool_defaults() -> Vec<loom_ir::Attribute> {
+        [
+            ("auto_pad", AttributeValue::String("NOTSET".into())),
+            ("ceil_mode", AttributeValue::Int(0)),
+            ("count_include_pad", AttributeValue::Int(0)),
+        ]
+        .into_iter()
+        .map(|(name, value)| loom_ir::Attribute {
+            name: name.into(),
+            value,
+            raw_type: 0,
+            doc_string: String::new(),
+        })
+        .collect()
+    }
+
+    #[test]
+    fn optimizer_reordering_and_fusion_keep_named_pool_nodes_paired() {
+        let mut left = graph(&[
+            ("Conv:x", "conv_a"),
+            ("Relu:conv_a", "a"),
+            ("AveragePool:a", "pool_a"),
+            ("Conv:x", "conv_b"),
+            ("Relu:conv_b", "b"),
+            ("AveragePool:b", "pool_b"),
+        ]);
+        let mut right = graph(&[
+            ("FusedConv:x", "b"),
+            ("AveragePool:b", "pool_b"),
+            ("FusedConv:x", "a"),
+            ("AveragePool:a", "pool_a"),
+        ]);
+        left.onnx_opset = Some(17);
+        right.onnx_opset = Some(17);
+        for (l, r, name) in [(2, 3, "pool_a"), (5, 1, "pool_b")] {
+            left.nodes[l].name = name.into();
+            right.nodes[r].name = name.into();
+            right.nodes[r].attributes = pool_defaults();
+        }
+        let result = diff(&left, &right);
+        assert_unique(&result, &left, &right);
+        assert_eq!(result.removed, [NodeId(0), NodeId(1), NodeId(3), NodeId(4)]);
+        assert_eq!(result.added, [NodeId(0), NodeId(2)]);
+        for (pair, (l, r)) in result.pairs.iter().zip([(2, 3), (5, 1)]) {
+            assert_eq!((pair.left, pair.right), (NodeId(l), NodeId(r)));
+            assert!(matches!(&pair.status, NodeStatus::Changed(change)
+                if change.attributes.is_empty() && change.inputs.len() == 1));
+        }
+
+        // Same node names alone must not anchor different wires.
+        right.nodes[1].name = "pool_a".into();
+        right.nodes[3].name = "pool_b".into();
+        assert!(diff(&left, &right).pairs.is_empty());
+    }
+
+    #[test]
+    fn average_pool_defaults_are_equivalent_only_in_supported_opsets() {
+        let mut left = graph(&[("AveragePool:x", "y")]);
+        let mut right = left.clone();
+        left.onnx_opset = Some(17);
+        right.onnx_opset = Some(17);
+        right.nodes[0].attributes = pool_defaults();
+
+        assert!(diff(&left, &right).is_empty());
+        assert!(diff(&right, &left).is_empty());
+
+        for (opset, expected) in [
+            (Some(7), vec!["ceil_mode"]),
+            (None, vec!["auto_pad", "ceil_mode", "count_include_pad"]),
+        ] {
+            left.onnx_opset = opset;
+            let d = diff(&left, &right);
+            let NodeStatus::Changed(change) = &d.pairs[0].status else {
+                panic!("expected explicit attributes to be reported: {d:?}")
+            };
+            assert_eq!(
+                change
+                    .attributes
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+
+        left.onnx_opset = Some(17);
+        right.nodes[0].attributes[2].value = AttributeValue::Int(1);
+        let d = diff(&left, &right);
+        let NodeStatus::Changed(change) = &d.pairs[0].status else {
+            panic!("expected non-default change: {d:?}")
+        };
+        assert_eq!(change.attributes.len(), 1);
+        assert_eq!(change.attributes[0].name, "count_include_pad");
+        assert_eq!(change.attributes[0].right.as_deref(), Some("1"));
+    }
+
     #[test]
     fn relocating_a_consumer_marks_its_input_changed() {
         // Feeding the same Conv a different unique producer is a real input
@@ -964,9 +1125,9 @@ mod topology_tests {
 fn compare_nodes(
     left: &Graph,
     right: &Graph,
-
     pair: &NodePair,
     partners: &BTreeMap<NodeId, NodeId>,
+    default_opset: Option<i64>,
 ) -> NodeChange {
     let mut change = NodeChange::default();
     let Some(left_node) = left.nodes.get(pair.left.0 as usize) else {
@@ -1030,7 +1191,9 @@ fn compare_nodes(
         let differs = match (left_value, right_value) {
             (Some(left_value), Some(right_value)) => !equal(left, right, left_value, right_value),
             (None, None) => false,
-            _ => true,
+            (Some(value), None) | (None, Some(value)) => {
+                change.op_type || !is_explicit_default(default_opset, left_node, name, value)
+            }
         };
         if differs {
             change.attributes.push(AttributeChange {

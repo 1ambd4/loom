@@ -7,6 +7,7 @@
 //! - [`signature`]：节点签名（FNV-1a，跨版本稳定）。
 //! - [`diff`]：节点配对与差异结果。
 
+mod defaults;
 pub mod diff;
 pub mod signature;
 

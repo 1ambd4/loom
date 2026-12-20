@@ -201,6 +201,7 @@ export const zh = {
       `第 ${start}–${end} 项，共 ${count} 项`,
     anchor: "图输入/输出同名配对",
     exact: "输入子树完全同构",
+    named: "按节点名和输入输出张量名配对",
     local: "算子与属性相同、拓扑变化",
     op_type: "同算子类型兜底配对",
     overview: "对比概览",

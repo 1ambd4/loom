@@ -218,6 +218,7 @@ export const en = {
       `${start}–${end} of ${count}`,
     anchor: "Graph inputs or outputs matched by name",
     exact: "Identical upstream structure",
+    named: "Matched by node and input/output tensor names",
     local: "Same operator and attributes, different topology",
     op_type: "Matched by operator type",
     overview: "Comparison overview",
